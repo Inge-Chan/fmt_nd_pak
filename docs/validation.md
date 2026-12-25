@@ -10,7 +10,9 @@
 | 宿主接线 | 真正的 Noesis 模型构建与写出 | `tools/export_animation.py` 与固定本地运行时；不由 stub 测试覆盖 |
 | FBX 结构 | 网格、多骨蒙皮、动作名、有限曲线 | `tools/check_fbx_animation.py` |
 | 蒙皮关联 | 真实 FBX 权重和骨链 | `tools/fbx_skin_audit.py` |
-| 时序与姿态 | 源末采样、take 范围、独立求值和运行时对照 | 仍需继续完善，不能被结构 PASS 代替 |
+| 辅助骨 | 关节程序的各类指令、绑定姿势与动作中的结果 | `tests/test_joint_program.py`；与游戏求值代码的数值对照见 E16，不随仓库发布 |
+| 源时序 | 每条动作的首末采样、take 范围与源帧数/帧率 | `tools/export_animation.py` 自动核对，写入 `timing_validation` |
+| 数值与姿态 | 逐帧数值、蒙皮顶点、独立导入求值和运行时对照 | 抽样记录见 E12、E16；不能被结构或时序 PASS 代替 |
 
 ## 无游戏资源
 
@@ -42,6 +44,10 @@ python -B -m unittest discover -s tests -v
 - `t1x-ellie-skel.pak`
 - `anim-ellie-lose-balance.pak`
 - `ellie-skel.pak`
+- `anim-ellie-t1x-facial.pak`
+- `base-male-skel.pak`、`base-female-skel.pak`
+- `prop-backpack-ellie-skel.pak`、`craft-backpack-ellie-skel.pak`
+- `t1x-joel-skel.pak`、`infected-skel.pak`、`dog-skel.pak`、`abby-skel.pak`
 
 检视集合先过滤 `1AE94937` 且排除增量动作，期望 157 条。失衡目标包期望 22 条，全部为 `AA644C88`，其中 4 条 15 fps、18 条 30 fps。
 
@@ -67,17 +73,24 @@ python -B -m unittest discover -s tests -v
 
 | 文件 | 项数 | 范围 |
 |---|---:|---|
-| `test_animation_pipeline.py` | 17 | 编码、通道、过滤、持续时间与 2 项真实动作集合检查 |
-| `test_deformation_helpers.py` | 18 | 矩阵、绑定、twist、肩带及 4 项真实骨架/动画检查 |
+| `test_animation_pipeline.py` | 27 | 编码、骨骼与浮点通道、过滤、宿主采样规则、增量标志、排序与 3 项真实资源检查 |
+| `test_joint_program.py` | 21 | 合成的关节程序、镜像与拉伸的辅助骨、程序被拒绝时的回退及 4 项真实骨架检查 |
+| `test_deformation_helpers.py` | 27 | 矩阵、绑定、零缩放与重名关节、近似 twist 与肩带约束及 7 项真实骨架/动画检查 |
 | `test_lose_balance_sample.py` | 7 | v55/v57 布局及 4 项真实模型/动作检查 |
 | `test_outfit_parts.py` | 5 | 真实服装资产身份、覆盖区域与权重 |
-| `test_config.py` | 15 | 配置、游戏路径与跨游戏部件根解析 |
 | `test_part_presets.py` | 8 | GUI/CLI 预设一致、去重与清单校验 |
-| `test_texture_index.py` | 4 | 不依赖宿主的合成字典索引接线检查 |
+| `test_config.py` | 15 | 配置、游戏识别、路径与跨游戏部件根解析 |
+| `test_skeleton_selection.py` | 17 | SkelID 读取、按 ID 选骨架、导入对话框与布局标志还原 |
+| `test_fbx_timing.py` | 6 | 合成 FBX 的逐 take 时间读取与源时序核对 |
+| `test_texture_index.py` | 17 | 不依赖宿主的合成字典索引接线检查 |
 | `test_noesis_runtime.py` | 16 | 合成发行文件、指纹、部署、备份、路径边界和受管字节码清理 |
-| `test_noesis_export.py` | 12 | 输出保护、日志/数量检查、失败记录、进程超时和导出驱动接线 |
+| `test_noesis_export.py` | 14 | 输出保护、日志/数量/时序检查、失败记录、进程超时和导出驱动接线 |
 
-当前共 102 项，其中 15 项需要本地真实资源。首次工程迁移的 74 项记录保留为历史批次；加入运行时工具后的结果与实际 Noesis 导出记录见 [证据 E10](evidence.md)。
+当前共 180 项，其中 23 项需要本地真实资源。早期 74、102、115、156 项的记录保留为历史批次；最近一次运行见 [证据 E16](evidence.md)。
+
+`test_joint_program.py` 的程序由 `tests/support/rig_fixture.py` 按格式现场生成，不含游戏数据。
+
+对话框测试执行真实的对话框类，但控件是替代品，不能替代在 Noesis 界面里操作一次。
 
 `test_texture_index.py` 使用临时合成字典替身，证明缓存组织和错误处理，不证明真实纹理已正确解码。
 
@@ -92,7 +105,7 @@ python -B tools/export_animation.py --help
 
 按 [运行时说明](runtime.md) 提供真实模型、动画与部件清单，工具会启动新的隐藏 Noesis 子进程，输出独立 FBX、日志及 `*.noesis-run.json`。
 
-应同时核对记录中的发行指纹、当前插件/驱动脚本哈希、声明输入、动画名和数量。`structure_passed` 只补上宿主导出与结构这一层，不会自动将源时序和姿态标为通过。
+应同时核对记录中的发行指纹、当前插件/驱动脚本哈希、声明输入、动画名和数量。`structure_passed` 覆盖宿主导出与结构；`timing_validation: passed` 表示首末采样和 take 范围与源动作一致。两者都不表示逐帧数值或姿态已核对。
 
 ## 检查已有 FBX
 
@@ -101,19 +114,26 @@ python -B tools/check_fbx_animation.py <FBX路径> --animation stumble-90-l-2m
 python -B tools/fbx_skin_audit.py <FBX路径> --filter strap --top 12
 ```
 
-结构工具的 PASS 仅表示有网格、多骨蒙皮、命名动作与有限曲线。它没有把每条实际曲线与源 PAK 的末时间、末值或完整采样数对应起来。
+结构工具的 PASS 仅表示有网格、多骨蒙皮、命名动作与有限曲线。输出中的 `timing` 列出每个 take 的键数、首末采样和时间范围，但它不读取源 PAK，不判断这些时间是否正确。
 
-## 下一阶段：时序回归
+## 选择时序样本
 
-最小建议集合：
+帧数决定了宿主会不会丢帧，验收样本必须覆盖两类长度，不能只用 49 帧的 `stumble-90-l-2m`：
 
-- 单独导出 `stumble-90-l-2m`，核对源第 48 帧对应的 1.6 s。
-- 15 fps 与 30 fps 动作混合导出，分别核对 fps 和时间范围。
-- 长动作接短动作、短动作接长动作，交换顺序后重复。
-- 只含常量通道的动作，核对其持续区间。
-- 同一个动作单独导出与整包导出，比较末时间和独立求值。
+- 只丢末帧的长度：49 帧，30 fps。
+- 丢两帧并全程拉伸的长度：50、51、64 帧，30 fps，例如 `stumble-90-l-1m` 和 `ellie-inspect-comic-ground-turn-back`。
+- 15 fps 与 30 fps、长动作与短动作混合的整包导出。
 
-分别记录 source、实际 `KeyTime`、take 元数据和独立导入结果。不能把“增加 take 长度”作为修复丢帧的唯一验收条件。
+## 选择变形样本
+
+主骨数值正确不代表变形正确。验收变形时，在动作幅度最大的帧比较蒙皮后的顶点，并至少覆盖两类骨架：
+
+- `t1x-ellie-skel`：手臂前伸的 `ellie-inspect-comic-ground-turn-back` 第 47 帧，检查肩、肩带和膝盖。
+- `t1x-joel-skel` 或 `base-male-skel`：手指和手腕有以负缩放制作的辅助骨，Ellie 的骨架没有。
+
+## 记录方式
+
+分别记录 source、实际 `KeyTime`、take 元数据和独立导入结果。不能把“增加 take 长度”作为修复丢帧的唯一验收条件；帧数正确也不等于每帧时刻正确。
 
 ## 新增样本的原则
 

@@ -5,6 +5,7 @@ import os
 import struct
 import types
 import unittest
+from unittest import mock
 
 from support import noesis_stub as harness
 import inc_nd_anim as animation
@@ -37,6 +38,16 @@ def packed_range(base, step):
     base_word |= (bits(base[1]) & 0xFFFFF800) << 10
     base_word |= (bits(base[2]) & 0xFFFFF800) >> 11
     return struct.pack('<QQ', step_word, base_word)
+
+
+def host_samples(last_key_time, frame_rate):
+    """Frame count and sample times Noesis 4.474 derives from the last key.
+
+    Measured on real FBX exports of the 22 lose-balance clips (22/22).
+    """
+    end = struct.unpack('<f', struct.pack('<f', last_key_time))[0]
+    count = int(end * frame_rate)
+    return count, [index * end / count for index in range(count)]
 
 
 def fixture_clip(name='test', skeleton_id=1):
@@ -75,6 +86,30 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(segment.constScales, [(0, (0.5, 0.5, 0.5))])
         self.assertEqual(segment.constRots, [(0, (0.0, 0.0, 0.0, 1.0)),
                                            (1, (0.0, 0.0, 0.0, 1.0))])
+
+    def test_float_channels_of_a_segment(self):
+        """Constant channels, plus moving ones that sit behind other data in
+        every frame."""
+        data = bytearray(512)
+        struct.pack_into('<4I', data, 0x30, 128, 2 << 16, 384, 16)
+        # (opcode, operand count), operands: count, unused, table, KeyCache, frame offset, frame size
+        commands = (0x0319, 2, 0, 64, 0x060C, 0x8000 | 2, 0, 96, 32, 4, 16, 0x0411, 2, 0, 112, 32, 0)
+        struct.pack_into('<%dH' % len(commands), data, 128, *commands)
+        struct.pack_into('<2H2f', data, 128 + 64, 4 * 3, 4 * 9, 0.25, -2.0)
+        struct.pack_into('<2B', data, 128 + 96, 32, 32)
+        struct.pack_into('<2H', data, 128 + 112, 4 * 5, 4 * 6)
+        for frame in range(3):
+            struct.pack_into('>2f', data, 384 + 16 * frame + 4, frame + 0.5, 10.0 - frame)
+        package = types.SimpleNamespace(bs=harness.FakeBitStream(bytes(data)))
+        reader = animation.NDAnimReader(package)
+        clip, unused = fixture_clip()
+        clip.numSlots, clip.numFrames = 1, 3
+        segment = reader.readSegments(clip, 0)[0]
+        self.assertFalse(segment.unsupportedOpcodes)
+        self.assertEqual(animation.decodeFloatChannels(reader, clip), {
+            (0, 3): [0.25], (0, 9): [-2.0], (0, 5): [0.5, 1.5, 2.5], (0, 6): [10.0, 9.0, 8.0]})
+        clip.numFrames = 100    # runs past the end of the file
+        self.assertEqual(animation.decodeFloatChannels(reader, clip), {(0, 3): [0.25], (0, 9): [-2.0]})
 
     def test_range_record_matches_native_xyz_lane_order(self):
         base = (1.0, 2.0, 4.0)
@@ -184,11 +219,65 @@ class ExportTests(unittest.TestCase):
     def test_constant_scale_and_duration_are_preserved(self):
         clip, segment = fixture_clip()
         clip.numFrames = 31
-        segment.constScales = [(0, (0.0, 0.0, 0.0))]
+        segment.constScales = [(0, (0.5, 1.5, -2.0))]
         result = self.build([clip])
         keys = result[0].kfBones[0].scaleKeys
-        self.assertEqual(keys[0].value.v, [0.0, 0.0, 0.0])
-        self.assertEqual(keys[-1].time, 1.0)
+        self.assertEqual(keys[0].value, (0.5, 1.5, -2.0))
+        self.assertEqual(keys[-1].value, (0.5, 1.5, -2.0))
+        self.assertEqual(host_samples(keys[-1].time, 30.0)[0], 31)
+
+    def test_keys_look_like_host_keys(self):
+        clip, segment = fixture_clip()
+        segment.constPositions = [(0, (1.0, 2.0, 3.0))]
+        segment.constRots = [(0, (0.1, 0.2, 0.3, 0.9))]
+        bone = self.build([clip], scale=100.0)[0].kfBones[0]
+        moved, turned = bone.translationKeys[0], bone.rotationKeys[0]
+        self.assertEqual((moved.time, moved.value, moved.componentIndex, moved.flags), (0.0, (100.0, 200.0, 300.0), 0, 0))
+        self.assertEqual(turned.value, (-0.1, -0.2, -0.3, 0.9))
+
+    def test_zero_scale_stays_invertible_for_the_host(self):
+        clip, segment = fixture_clip()
+        segment.constScales = [(0, (0.0, 1.0, -1e-9))]
+        low = animation.MIN_HOST_SCALE
+        self.assertEqual(self.build([clip])[0].kfBones[0].scaleKeys[0].value, (low, 1.0, low))
+
+    def test_host_samples_every_source_frame_without_drift(self):
+        for rate in (15.0, 30.0, 60.0):
+            for frames in list(range(2, 400)) + [1000, 5000, 9999]:
+                count, times = host_samples(animation.hostClipEnd(frames, rate), rate)
+                self.assertEqual(count, frames, (frames, rate))
+                self.assertLess(max(abs(time * rate - index) for index, time in enumerate(times)), 0.0011)
+
+    def test_ending_on_the_last_source_frame_would_lose_frames(self):
+        # The rule this guards against, as measured on the pinned host.
+        lost = {frames: frames - host_samples((frames - 1) / 30.0, 30.0)[0] for frames in (31, 49, 50, 51, 64)}
+        self.assertEqual(lost, {31: 1, 49: 1, 50: 2, 51: 2, 64: 2})
+
+    def test_moving_clip_holds_its_final_pose_after_the_last_frame(self):
+        clip, segment = fixture_clip()
+        clip.numFrames = 51
+        poses = {0: [(frame, (float(frame), 0.0, 0.0)) for frame in range(51)]}
+        with mock.patch.object(animation, 'decodeSegmentFrames', return_value=(poses, {})):
+            keys = self.build([clip])[0].kfBones[0].translationKeys
+        self.assertEqual([round(key.time * 30) for key in keys[:51]], list(range(51)))
+        self.assertEqual((len(keys), keys[-1].value), (52, (50.0, 0.0, 0.0)))
+        self.assertEqual(host_samples(keys[-1].time, 30.0)[0], 51)
+
+    def test_single_frame_pose_gets_no_extra_key(self):
+        clip, segment = fixture_clip()
+        segment.constPositions = [(0, (1.0, 2.0, 3.0))]
+        self.assertEqual(len(self.build([clip])[0].kfBones[0].translationKeys), 1)
+
+    def test_clips_are_ordered_by_duration_across_frame_rates(self):
+        clips = []
+        for name, frames, rate in (('long', 69, 30.0), ('slow', 25, 15.0), ('short', 21, 30.0), ('pose', 1, 30.0)):
+            clip, segment = fixture_clip(name)
+            clip.numFrames, clip.frameRate = frames, rate
+            segment.constPositions = [(0, (1.0, 2.0, 3.0))]
+            clips.append(clip)
+        result = self.build(clips)
+        self.assertEqual([entry.name for entry in result], ['pose', 'short', 'slow', 'long'])
+        self.assertEqual([entry.sourceFrames for entry in result], [1, 21, 25, 69])
 
     def test_additive_preview_requires_explicit_enable_when_disabled(self):
         clip, segment = fixture_clip('pose-add')
@@ -196,8 +285,19 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self.build([clip], allowAdditive=False), [])
         bind_pose = [((1.0, 2.0, 3.0), (0.0, 0.0, 0.0, 1.0))]
         result = self.build([clip], allowAdditive=True, bindPose=bind_pose)
-        self.assertEqual(result[0].kfBones[0].translationKeys[0].value.v,
-                         [1.0, 2.0, 3.0])
+        self.assertEqual(result[0].kfBones[0].translationKeys[0].value, (1.0, 2.0, 3.0))
+
+    def test_header_flag_decides_additive_over_the_guess(self):
+        # Facial deltas are not near zero, and real poses can be.
+        delta, delta_segment = fixture_clip('emotional-pose')
+        delta_segment.constPositions = [(0, (0.3, 0.0, 0.2))] * 10
+        pose, pose_segment = fixture_clip('look--add-set')
+        pose_segment.constPositions = [(0, (0.0, 0.0, 0.0))] * 10
+        self.assertEqual([animation.clipIsAdditive(clip) for clip in (delta, pose)], [False, True])
+        for flags in (8, 9, 12, 24, 25, 40, 41):
+            delta.flags, pose.flags = flags | animation.ANIM_FLAG_ADDITIVE, flags
+            self.assertEqual([animation.clipIsAdditive(clip) for clip in (delta, pose)], [True, False], flags)
+        self.assertEqual([entry.name for entry in self.build([delta, pose])], ['look--add-set'])
 
     def test_clip_filter_and_deduplication(self):
         clip, segment = fixture_clip('wanted')
@@ -221,6 +321,15 @@ class RealSampleTests(unittest.TestCase):
             self.assertFalse(clip.decodeIssues, clip.name)
             for segment in clip.segments:
                 animation.decodeSegmentFrames(reader, clip, segment)
+
+    def test_facial_additive_poses_are_recognised_from_the_header(self):
+        path = os.path.join(os.environ['ND_ANIM_TEST_ROOT'], 'anim-ellie-t1x-facial.pak')
+        clips = {clip.name: clip for clip in animation.NDAnimReader(harness.FakePak(path)).read()}
+        clip = clips['emotional-pose-anger-02']
+        self.assertEqual((clip.skelId, clip.flags), (0x1AE94937, 10))
+        self.assertTrue(animation.clipIsAdditive(clip))
+        clip.flags = None
+        self.assertFalse(animation.clipIsAdditive(clip), 'the old guess no longer misses this clip')
 
     def test_lose_balance_decodes_every_declared_motion_channel(self):
         path = os.path.join(os.environ['ND_ANIM_TEST_ROOT'],

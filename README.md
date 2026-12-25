@@ -4,7 +4,7 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 
 基于 alphaZomega 的 v1.53 插件继续开发，由 Inge 维护。当前重点是《最后生还者 Part I》的动画解码、原生骨架与模型部件组合，以及 FBX 正确性验证。
 
-> **开发中，非全资源兼容承诺。** 受测动画已能驱动蒙皮模型，但 FBX 末帧和多 take 时间范围仍有未解决的验收问题。辅助骨采用兼容烘焙，不是原游戏 RBF、IK 或布料求解器。完整边界见 [开发状态](docs/status.md)。
+> **开发中，非全资源兼容承诺。** 受测动画已能驱动蒙皮模型，FBX 的帧数、采样时刻和 take 范围已与源动画对齐；尚未对照游戏运行时姿态。美末 1 的辅助骨按骨架自带的关节程序求值，与游戏自身的求值代码逐项对照一致；布料、头发、背包惯性和运行时 IK 不模拟。完整边界见 [开发状态](docs/status.md)。
 
 ## 仓库内容
 
@@ -12,7 +12,8 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 |---|---|
 | `fmt_nd_pak.py` | Noesis 入口、PAK/模型/材质读取、GUI 和既有 PAK 回写路径 |
 | `inc_nd_anim.py` | 动画资源、命令流、KeyCache 和关键帧构建 |
-| `inc_nd_skeleton.py` | 逆绑定矩阵与辅助骨兼容烘焙 |
+| `inc_nd_skeleton.py` | 逆绑定矩阵、辅助骨烘焙与近似约束 |
+| `inc_nd_rig.py` | 骨架自带关节程序的解码与求值 |
 | `inc_nd_modelparts.py` | 部件清单、网格过滤和附挂骨架 |
 | `inc_nd_config.py` | 本地配置、游戏识别和路径解析 |
 | `NDPartPresets.json` | 可发布的 GUI 部件预设，仅含名称与规则 |
@@ -32,7 +33,7 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 | TLOU Part I PC | 主要开发与回归对象；覆盖文档列出的模型及动画样本 |
 | TLOU Part II | 保留既有读取路径，增加特定 v57 模型/蒙皮样本验证；不承诺动画全面支持 |
 | Uncharted 4 / The Lost Legacy | 保留上游功能；本轮没有重新完成这些游戏的真实资源验收 |
-| FBX 导出 | 由 Noesis 宿主写出；结构通过不代表时序或姿态正确 |
+| FBX 导出 | 由 Noesis 宿主写出；导出工具核对结构与源时序，不代表姿态已对照游戏 |
 | PAK 回写 | 独立的旧功能路径；v57 明确禁止回写，不等于 FBX 导出被禁用 |
 
 ## 本地运行时
@@ -56,7 +57,7 @@ python -B tools/setup_runtime.py --check
 
 1. 单独准备 [Noesis](https://richwhitehouse.com/index.php?content=inc_projects.php&showproject=91)。本项目历史宿主验证使用 4.474，所附 Python 运行时为 3.2.1。
 2. 关闭 Noesis，备份原有同名插件。
-3. 将五个根目录 Python 文件及 `NDPartPresets.json` 复制到 Noesis 的 `plugins/python/`：`fmt_nd_pak.py`、`inc_nd_anim.py`、`inc_nd_skeleton.py`、`inc_nd_modelparts.py`、`inc_nd_config.py`。
+3. 将六个根目录 Python 文件及 `NDPartPresets.json` 复制到 Noesis 的 `plugins/python/`：`fmt_nd_pak.py`、`inc_nd_anim.py`、`inc_nd_skeleton.py`、`inc_nd_rig.py`、`inc_nd_modelparts.py`、`inc_nd_config.py`。
 4. 将 `NDConfig.example.json` 复制到同一目录并命名为 `NDConfig.json`，填写自己的资源根目录。不要覆盖已有个人配置，也不要提交它。
 5. 重启 Noesis。不要把 `tests/`、`tools/` 或整个仓库直接塞进插件加载目录。
 

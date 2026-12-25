@@ -1,4 +1,4 @@
-"""Export with the pinned Noesis host; validate structure, not source timing or poses."""
+"""Export with the pinned Noesis host; validate structure and source timing, not poses."""
 
 import argparse
 import json
@@ -76,7 +76,7 @@ def declared_inputs(input_path, animation_path, parts_path, config):
 
 
 def build_command(runtime, input_path, paths, animation_path=None, parts_path=None,
-                  clip=None, game=None, additive=False, legacy_helpers=False):
+                  clip=None, game=None, additive=False, legacy_helpers=False, compat_helpers=False):
     command = [str(Path(runtime) / "Noesis64.exe"), "?cmode", str(input_path), str(paths["fbx"]),
                "-nodialog", "-anims", "-fbxmultitake", "-logfile", str(paths["log"])]
     if game:
@@ -91,6 +91,8 @@ def build_command(runtime, input_path, paths, animation_path=None, parts_path=No
         command.append("-animadditive")
     if legacy_helpers:
         command.append("-ndlegacyhelpers")
+    if compat_helpers:
+        command.append("-ndcompathelpers")
     return command
 
 
@@ -111,6 +113,36 @@ def run_noesis(command, directory, environment, console, timeout):
             process.kill()
             process.wait()
             raise
+
+
+def source_timing(log):
+    """Clip name -> (frame count, frame rate), as the plugin read them from the PAK."""
+    pattern = r"^\[NDAnim\] source timing: (\d+) frames @ (\S+) fps: (.+?)\s*$"
+    return {name: (int(frames), float(rate)) for frames, rate, name in re.findall(pattern, log, re.MULTILINE)}
+
+
+def check_timing(source, exported, tolerance=1e-4):
+    """Compare first/last curve samples and take ranges with the source clips.
+
+    Sampled values are not compared; a matching range does not prove the poses.
+    """
+    problems = []
+    for name, (frames, rate) in sorted(source.items()):
+        actual = exported.get(name)
+        if not actual or actual["last"] is None:
+            problems.append("%s: no exported curves" % name)
+            continue
+        end = (frames - 1) / rate
+        if abs(actual["first"]) > tolerance or abs(actual["last"] - end) > tolerance or actual["keys"] > frames:
+            problems.append("%s: curves cover %.6f-%.6f s in %d keys, source ends at %.6f s in %d frames"
+                            % (name, actual["first"], actual["last"], actual["keys"], end, frames))
+        # Noesis gives a single-frame pose a nominal one-second take.
+        elif frames > 1 and (not actual["take"] or abs(actual["take"][0]) > tolerance
+                             or abs(actual["take"][1] - end) > tolerance):
+            problems.append("%s: take range %s does not end at %.6f s" % (name, actual["take"], end))
+    if problems:
+        raise ValueError("FBX timing does not match %d of %d source clips: %s"
+                         % (len(problems), len(source), "; ".join(problems[:5])))
 
 
 def check_export(paths, expected=None, clip=None):
@@ -134,6 +166,10 @@ def check_export(paths, expected=None, clip=None):
         raise ValueError("attached/exported animation count does not match the requested count")
     if clip and not any(name.casefold() == clip.casefold() for name in report["animations"]):
         raise ValueError("the requested animation name was not preserved")
+    source = source_timing(log)
+    if source:
+        check_timing(source, report["timing"])
+    report["source_timing"] = source
     return report
 
 
@@ -147,7 +183,8 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
     config = inc_nd_config.load_config(str(directory / "plugins/python"))
     inputs = declared_inputs(input_path, animation_path, parts_path, config)
     command = build_command(directory, input_path, paths, animation_path, parts_path, arguments.clip,
-                            arguments.game, arguments.additive, arguments.legacy_helpers)
+                            arguments.game, arguments.additive, arguments.legacy_helpers,
+                            arguments.compat_helpers)
     environment = os.environ.copy()
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
         environment.pop(name, None)
@@ -184,6 +221,8 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
         if return_code != 0:
             raise ValueError("Noesis exited with code %d" % return_code)
         record["structure"] = check_export(paths, arguments.expected_animations, arguments.clip)
+        if record["structure"]["source_timing"]:
+            record["timing_validation"] = "passed"
         record["fbx"] = file_record(paths["fbx"])
         record["status"] = "structure_passed"
     except Exception as error:
@@ -198,7 +237,8 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
         record["elapsed_seconds"] = time.monotonic() - started
         write_json_atomic(paths["record"], record)
         print("Run record:", paths["record"], flush=True)
-    print("PASS: expected animation and skinned FBX structure; source timing and poses are NOT validated")
+    print("PASS: expected animation and skinned FBX structure; source timing: %s; poses are NOT validated"
+          % record["timing_validation"])
     return record
 
 
@@ -214,6 +254,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--additive", action="store_true", help="experimental bind-pose additive preview")
     parser.add_argument("--legacy-helpers", action="store_true", help="old helper behavior for explicit A/B tests")
+    parser.add_argument("--compat-helpers", action="store_true",
+                        help="approximate helper constraints: faster, for large packs and A/B tests")
     arguments = parser.parse_args(argv)
     if not math.isfinite(arguments.timeout) or arguments.timeout <= 0:
         parser.error("--timeout must be finite and positive")

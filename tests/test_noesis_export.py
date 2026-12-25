@@ -28,7 +28,7 @@ class ExportTests(unittest.TestCase):
         self.arguments = types.SimpleNamespace(
             input=str(self.input), animation_pak=None, parts=None, clip="test-clip", game="TLOUP1",
             output=str(self.project / "artifacts/result.fbx"), expected_animations=1,
-            timeout=10.0, additive=False, legacy_helpers=False,
+            timeout=10.0, additive=False, legacy_helpers=False, compat_helpers=False,
         )
 
     def fake_export(self, command, directory, environment, console, timeout):
@@ -89,6 +89,36 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(saved["status"], "structure_passed")
         self.assertIn("export_animation.py", saved["driver"]["files"])
         self.assertEqual(saved["declared_inputs"][0]["sha256"], runtime.file_record(self.input)["sha256"])
+
+    def export_with_timing(self, last, take_end):
+        def fake_export(command, *arguments):
+            Path(command[3]).write_bytes(b"synthetic fbx")
+            Path(command[command.index("-logfile") + 1]).write_text(
+                "[NDAnim] source timing: 49 frames @ 30.0 fps: test-clip\n[NDAnim] attached 1 animation(s)\n",
+                encoding="utf-8")
+            return 0
+        timing = {"test-clip": {"keys": 49, "first": 0.0, "last": last, "take": [0.0, take_end]}}
+        with mock.patch.object(exporter, "run_noesis", side_effect=fake_export), \
+                mock.patch.object(exporter, "inspect_fbx", return_value=dict(structure_report(), timing=timing)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return exporter.export_animation(self.arguments, self.project)
+
+    def test_source_timing_is_recorded_when_the_log_provides_it(self):
+        result = self.export_with_timing(1.6, 1.6)
+        self.assertEqual((result["status"], result["timing_validation"], result["pose_validation"]),
+                         ("structure_passed", "passed", "not_checked"))
+
+    def test_lost_frames_and_wrong_take_ranges_fail_the_export(self):
+        for last, take_end in ((47 / 30, 47 / 30), (1.6, 2.2)):
+            with self.subTest(last=last, take_end=take_end):
+                with self.assertRaisesRegex(ValueError, "FBX timing does not match"):
+                    self.export_with_timing(last, take_end)
+                paths = [path for path in Path(self.arguments.output).parent.iterdir()]
+                record = json.loads(next(path for path in paths if path.name.endswith(".noesis-run.json"))
+                                    .read_text(encoding="utf-8"))
+                self.assertEqual((record["status"], record["timing_validation"]), ("failed", "not_checked"))
+                for path in paths:
+                    path.unlink()
 
     def test_zero_exit_without_output_is_a_recorded_failure(self):
         with mock.patch.object(exporter, "run_noesis", return_value=0), \

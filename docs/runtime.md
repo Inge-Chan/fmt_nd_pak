@@ -119,7 +119,9 @@ python -B tools/export_animation.py `
 
 它的主输入仍是 P1 动画；P2 只提供文档列出的同骨架模型部件。该组合不意味着 P2 动画已完整支持。
 
-去掉 `--clip` 并加 `--expected-animations 22` 可检查目标包的动作数量，但不会修复或验证已知的多 take 时序问题。
+去掉 `--clip` 并加 `--expected-animations 22` 可检查目标包的动作数量，并逐条核对时间范围。多动作写出很慢，这个包约需 9 分钟，超过默认超时，请加 `--timeout 900`。
+
+`--compat-helpers` 和 `--legacy-helpers` 分别对应插件的 `-ndcompathelpers` 与 `-ndlegacyhelpers`，用于辅助骨的 A/B 对照。
 
 ## 导出行为与产物
 
@@ -154,12 +156,14 @@ python -B tools/export_animation.py `
 ```json
 {
   "status": "structure_passed",
-  "timing_validation": "not_checked",
+  "timing_validation": "passed",
   "pose_validation": "not_checked"
 }
 ```
 
-这里不检查源末帧、take 时间范围、游戏运行时姿态、布料或 RBF。后续正确性工作仍按 [开发状态](status.md) 推进。固定样本的实际宿主结果见 [证据 E10](evidence.md)。
+插件在日志中写出每条动作的源帧数和帧率，工具据此核对 FBX 曲线的首末采样与 take 范围，不符时整次导出记为失败。日志没有这些信息时，`timing_validation` 保持 `not_checked`。
+
+这里不检查逐帧数值、辅助骨、游戏运行时姿态或布料。后续正确性工作仍按 [开发状态](status.md) 推进。固定样本的实际宿主结果见 [证据 E10、E12、E16](evidence.md)。
 
 ## 发布前
 

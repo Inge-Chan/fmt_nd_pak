@@ -1,7 +1,7 @@
 #fmt_nd_pak.py - Naughty Dog ".pak" plugin for Rich Whitehouse's Noesis
 #Author: alphaZomega 
 #Special Thanks: icemesh 
-Version = 'v1.53 + Inge 2026-11-03'
+Version = 'v1.53 + Inge 2026-12-24b'
 
 
 #Options: These are global options that change or enable/disable certain features
@@ -32,6 +32,7 @@ import struct
 import time
 import inc_nd_config
 import inc_nd_modelparts
+import inc_nd_rig
 import inc_nd_skeleton
 
 configuration = inc_nd_config.load_config(os.path.join(noesis.getPluginsPath(), "python"))
@@ -94,6 +95,7 @@ def registerNoesisTypes():
 	noesis.addOption(handle, "-animclip", "Load only this exact animation name", noesis.OPTFLAG_WANTARG)
 	noesis.addOption(handle, "-animadditive", "Preview additive clips on their bind pose (experimental)", 0)
 	noesis.addOption(handle, '-ndlegacyhelpers', 'Use legacy guessed helper bones for comparison', 0)
+	noesis.addOption(handle, '-ndcompathelpers', 'Pose helper bones with approximate constraints instead of the skeleton\'s own rig', 0)
 	noesis.setHandlerTypeCheck(handle, pakCheckType)
 	noesis.setHandlerLoadModel(handle, pakLoadModel)
 	noesis.setHandlerWriteModel(handle, pakWriteModel)
@@ -326,42 +328,49 @@ def _scanSkelFiles(baseDir):
 _skelPakIdCache = {}
 
 def _skelPakId(path):
-	"""SkelID of a skeleton pak: the u32 sitting 20 bytes after the
-	JOINT_HIERARCHY type hash in the item header. The same id is stored at
-	+0x20 of every ANIM payload targeting that skeleton, which makes an
-	exact match possible instead of filename guessing (guessing famously
-	pairs ellie anims with t1x-ellie-skel, whose joints are shifted)."""
-	if path in _skelPakIdCache:
-		return _skelPakIdCache[path]
-	sid = None
-	try:
-		with open(path, "rb") as f:
-			data = f.read(0x20000)
-		sig = struct.pack("<Q", 0x50CAF5257D6A140B)
-		i = data.find(sig)
-		if i >= 0 and i + 24 <= len(data):
-			sid = struct.unpack_from("<I", data, i + 20)[0]
-	except Exception:
-		sid = None
-	_skelPakIdCache[path] = sid
-	return sid
+	"""SkelID of a skeleton pak. Every ANIM payload and every modern foreground
+	section names its skeleton by this id, which makes an exact match possible
+	instead of filename guessing (guessing famously pairs ellie anims with
+	t1x-ellie-skel, whose joints are shifted)."""
+	if path not in _skelPakIdCache:
+		try:
+			with open(path, "rb") as source:
+				_skelPakIdCache[path] = inc_nd_skeleton.readSkeletonId(source)
+		except (IOError, OSError, ValueError, struct.error) as error:
+			print("[NDRig] cannot read a skeleton ID from", path, error)
+			_skelPakIdCache[path] = None
+	return _skelPakIdCache[path]
 
-def _findSkelPakForAnims(animClips, gameName):
-	"""Path of the skeleton pak whose SkelID matches the clips, or None."""
+def _guessSkelByName(text, gameName):
+	"""Relative path of the skeleton with the longest filename hint in text."""
+	hints = [hint for hint in baseSkeletons.get(gameName, {}) if hint in text.lower()]
+	return baseSkeletons[gameName][max(hints, key=lambda hint: (len(hint), hint))] if hints else None
+
+def _findSkelPakById(skelId, gameName, nameHint=""):
+	"""Path of the skeleton pak carrying exactly this SkelID, or None.
+
+	The filename hint only decides which file is opened first. Other configured
+	games are searched last: Part II models can reference a skeleton that only
+	ships with Part I, and the id identifies it just as exactly there."""
+	if not skelId:
+		return None
+	for game in [gameName] + [other for other in gamesList if other != gameName]:
+		guess = _guessSkelByName(nameHint, game)
+		candidates = [guess] if guess else []
+		candidates.extend(rel for rel in skelFiles.get(game, []) if rel != guess)
+		for rel in candidates:
+			full = os.path.join(BaseDirectories[game], rel)
+			if _skelPakId(full) == skelId:
+				return full
+	return None
+
+def _mainAnimSkeletonId(animClips):
+	"""SkelID targeted by most of the clips, or None."""
 	counts = {}
 	for clip in animClips:
-		sid = getattr(clip, "skelId", None)
-		if sid:
-			counts[sid] = counts.get(sid, 0) + 1
-	if not counts:
-		return None
-	target = sorted(counts.items(), key=lambda kv: -kv[1])[0][0]
-	baseDir = BaseDirectories.get(gameName, "")
-	for rel in skelFiles.get(gameName, []):
-		full = os.path.join(baseDir, rel)
-		if _skelPakId(full) == target:
-			return full
-	return None
+		if clip.skelId:
+			counts[clip.skelId] = counts.get(clip.skelId, 0) + 1
+	return max(counts, key=lambda skelId: (counts[skelId], skelId)) if counts else None
 
 def _readPakAnimations(pak):
 	if not HaveAnimSupport:
@@ -634,7 +643,7 @@ class openOptionsDialogWindow:
 				self.setPakList()
 			elif self.pakList.getStringForIndex(self.pakIdx) not in self.loadItems:
 				self.loadItems.append(self.pakList.getStringForIndex(self.pakIdx))
-				self.fullLoadItems.append(dialogOptions.currentDir + self.pakList.getStringForIndex(self.pakIdx))
+				self.fullLoadItems.append(os.path.join(dialogOptions.currentDir, self.pakList.getStringForIndex(self.pakIdx)))
 				self.loadList.addString(self.pakList.getStringForIndex(self.pakIdx))
 				self.fullLoadItems = [x for _, x in sorted(zip(self.loadItems, self.fullLoadItems))]
 				self.loadItems = sorted(self.loadItems)
@@ -659,6 +668,7 @@ class openOptionsDialogWindow:
 			gameName = gamesList[self.gameIdx]
 			restOfPath = dialogOptions.currentDir.replace(self.baseDir, "")
 			self.baseDir = BaseDirectories[gameName]
+			self.setBaseList(self.baseList)
 			if self.localBox.getStringForIndex(self.localIdx) == "Base Directory":
 				dialogOptions.currentDir = self.baseDir
 				if restOfPath and os.path.isdir(self.baseDir + restOfPath):
@@ -680,29 +690,33 @@ class openOptionsDialogWindow:
 			self.setPakList()
 			
 	def setBaseList(self, list_object=None, current_item=None):
-		#current_item = current_item or baseSkeletons[gameName]["chloe" if gameName == "TLL" else "ellie" if gameName=="TLOU2" else "hero"]
+		self.baseList.resetContent()
+		self.baseIdx = -1
+		dialogOptions.baseSkeleton = None
 		for path in skelFiles[gameName]:
 			self.baseList.addString(path)
+		skelId = self.pak.modelSkelId
 		if self.pak.geoOffset is None and self.pak.jointOffset is None and HaveAnimSupport:
 			try:
-				matched = _findSkelPakForAnims(_readPakAnimations(self.pak), gameName)
-				if matched:
-					relative = os.path.relpath(matched, BaseDirectories[gameName])
-					self.baseList.selectString(relative)
-					self.baseIdx = self.baseList.getSelectionIndex()
-					dialogOptions.baseSkeleton = relative
-					return
+				skelId = _mainAnimSkeletonId(_readPakAnimations(self.pak))
 			except Exception as error:
 				print('[NDAnim] skeleton selection failed:', error)
-		lastFoundHint = ""
-		for hint, fileName in baseSkeletons[gameName].items():
-			if self.name.find(hint) != -1 and len(hint) > len(lastFoundHint):
-				lastFoundHint = hint
-				#print(fileName)
-				#print(baseSkeletons[gameName])
-				self.baseList.selectString(fileName)
-				self.baseIdx = self.baseList.getSelectionIndex()
-				dialogOptions.baseSkeleton = fileName
+		if skelId:
+			selected = _findSkelPakById(skelId, gameName, self.name)
+			if selected is None:
+				print('[NDRig] no configured skeleton pak has SkelID %08X; choose Base manually' % skelId)
+				return
+			relative = os.path.relpath(selected, BaseDirectories[gameName]) if BaseDirectories[gameName] \
+				and selected.lower().startswith(BaseDirectories[gameName].lower()) else selected
+			if relative not in skelFiles[gameName]:
+				self.baseList.addString(relative)
+		else:
+			relative = _guessSkelByName(self.name, gameName)
+			if relative is None:
+				return
+		self.baseList.selectString(relative)
+		self.baseIdx = self.baseList.getSelectionIndex()
+		dialogOptions.baseSkeleton = relative
 		
 	def setGameBox(self, list_object=None, current_item=None):
 		for i, name in enumerate(fullGameNames):
@@ -969,6 +983,7 @@ class PakFile:
 		self.animReader = None
 		self.animClips = None
 		self.meshPrefixes = tuple(args.get('meshPrefixes', ()))
+		self.modelSkelId = None
 		self.deformationRig = None
 		self.geometryVersion = None
 		self.submeshStride = 176
@@ -1004,9 +1019,16 @@ class PakFile:
 		return offset
 	
 	def loadBaseSkeleton(self, skelPath):
+		global ResItemPaddingSz
 		if skelPath and rapi.checkFileExists(skelPath):
-			self.basePak = PakFile(NoeBitStream(rapi.loadIntoByteArray(skelPath)), {'path':skelPath})
-			self.basePak.readPak()
+			# The skeleton may come from another game; its header must not leave
+			# its own layout flags behind for the rest of this pak.
+			layout = (dialogOptions.isTLOUP1, dialogOptions.isTLOU2, ResItemPaddingSz)
+			try:
+				self.basePak = PakFile(NoeBitStream(rapi.loadIntoByteArray(skelPath)), {'path':skelPath})
+				self.basePak.readPak()
+			finally:
+				dialogOptions.isTLOUP1, dialogOptions.isTLOU2, ResItemPaddingSz = layout
 			self.boneList = self.basePak.boneList
 			self.boneMap = self.basePak.boneMap
 			return 1
@@ -1014,6 +1036,50 @@ class PakFile:
 			print("\nERROR: Failed to load base skeleton from", skelPath, "\n")
 			return 0
 	
+	def applyNativeBind(self, data, header, boneNames, parents, animationBind, startBoneIdx, channelNames=()):
+		"""Replace the bone matrices with the skeleton's own bind table. Nothing
+		is modified unless every matrix passes, so a caller can fall back."""
+		rig = inc_nd_skeleton.readDeformationRig(data, header, boneNames, parents, self.boneMap, animationBind,
+			channelNames, not noesis.optWasInvoked('-ndcompathelpers'))
+		if not rig:
+			return
+		differing = set(rig.differingJoints)
+		nativeMatrices = []
+		for boneIndex, matrix in enumerate(rig.localBind):
+			native = NoeMat43((
+				NoeVec3((matrix[0], matrix[1], matrix[2])),
+				NoeVec3((matrix[4], matrix[5], matrix[6])),
+				NoeVec3((matrix[8], matrix[9], matrix[10])),
+				NoeVec3((matrix[3] * GlobalScale, matrix[7] * GlobalScale, matrix[11] * GlobalScale))))
+			if boneIndex in animationBind and boneIndex not in differing:
+				bone = self.boneList[startBoneIdx + boneIndex]
+				previous = bone.getMatrix()
+				if max(abs(native[row][axis] - previous[row][axis]) for row in range(4) for axis in range(3)) > 0.001:
+					raise ValueError('native bind convention does not match animation joint: ' + bone.name)
+			nativeMatrices.append(native)
+		for boneIndex, native in enumerate(nativeMatrices):
+			bone = self.boneList[startBoneIdx + boneIndex]
+			bone.setMatrix(native)
+			parent = rig.parents[boneIndex]
+			bone.parentIndex = startBoneIdx + parent if parent >= 0 else -1
+		self.deformationRig = rig
+		if rig.program:
+			print('[NDRig] native inverse binds: %d bones; joint program: %d commands pose %d helper bones from %d animated joints' %
+				(len(boneNames), len(rig.program.steps), len(boneNames) - len(self.boneMap), len(rig.programInputs)))
+		else:
+			print('[NDRig] native inverse binds: %d bones; bind-space followers: %d; compatibility constraints: %d' %
+				(len(boneNames), len(rig.followers), len(rig.constraints)))
+			if rig.programIssue:
+				print('[NDRig] the joint program of this skeleton cannot be used:', rig.programIssue)
+		if rig.degenerateJoints:
+			print('[NDRig] zero-scale control joints keep their animation bind:',
+				', '.join(boneNames[bone] for bone in rig.degenerateJoints))
+		if differing:
+			print('[NDRig] %d of %d animated joints have a mesh bind that differs from their animation bind; using the mesh bind'
+				% (len(differing), len(animationBind)))
+		if rig.ambiguousNames:
+			print('[NDRig] repeated joint names are not used as helper drivers:', ', '.join(rig.ambiguousNames))
+
 	def makeVramHashJson(self, jsons):
 		fileName = rapi.getLocalFileName(self.path)
 		jsons[fileName] = {}
@@ -1325,6 +1391,9 @@ class PakFile:
 				self.vramNames[texName] = True
 				self.vrams[texHash] = [m_resItemOffset + start, texName, [], None]
 		
+		if m_itemType == "FOREGROUND_SECTION_2" and (dialogOptions.isTLOU2 or dialogOptions.isTLOUP1):
+			self.modelSkelId = self.modelSkelId or readUIntAt(bs, start + m_resItemOffset + ResItemPaddingSz + 8)
+
 		if m_itemType == "JOINT_HIERARCHY":
 			self.jointOffset = (m_resItemOffset, start)
 			
@@ -1481,6 +1550,7 @@ class PakFile:
 			flagsOffset = bs.readUInt64()
 			uknOffset = bs.readUInt64()
 			namesOffset = readPointerFixup()
+			channelsOffset = readPointerFixup() if dialogOptions.isTLOUP1 else 0
 			
 			bs.seek(xformsOffset + 16)
 			nodeCount = bs.readUShort()
@@ -1501,17 +1571,19 @@ class PakFile:
 			self.boneList = self.boneList or []
 			parentList = []
 			matrixList = []
+			animationBind = []
 			
 			transformsStart = xformsOffset + headerSize
 			bs.seek(transformsStart)
 			for b in range(xformCount):
 				scale = NoeVec3((bs.readFloat(), bs.readFloat(), bs.readFloat()))
 				bs.seek(4,1)
-				rotation = NoeQuat((bs.readFloat(), bs.readFloat(), bs.readFloat(), bs.readFloat())).transpose()
-				position = NoeVec3((bs.readFloat(), bs.readFloat(), bs.readFloat()))
+				quaternion = (bs.readFloat(), bs.readFloat(), bs.readFloat(), bs.readFloat())
+				translation = (bs.readFloat(), bs.readFloat(), bs.readFloat())
 				bs.seek(4,1)
-				mat = rotation.toMat43()
-				mat[3] = position * GlobalScale
+				animationBind.append((translation, quaternion))
+				mat = NoeQuat(quaternion).transpose().toMat43()
+				mat[3] = NoeVec3(translation) * GlobalScale
 				matrixList.append(mat)
 				
 			bs.seek(xformsOffset + hierarchyOffset + 20)
@@ -1535,6 +1607,13 @@ class PakFile:
 				bs.seek(8,1)
 				boneNames.append(readStringAt(bs, bs.readUInt64()+start))
 				
+			channelNames = []
+			if channelsOffset > 0:
+				bs.seek(channelsOffset)
+				for c in range(inc_nd_rig.channelCount(bs.getBuffer(), xformsOffset)):
+					bs.seek(8,1)
+					channelNames.append(readStringAt(bs, bs.readUInt64()+start))
+
 			def getRootParent(parentTbl):
 				while parentTbl[1] != -1:
 					parentTbl = parentList[parentTbl[1]]
@@ -1580,27 +1659,12 @@ class PakFile:
 					else:	
 						lastBone.parentIndex = 0 #parent stragglers to root
 			if dialogOptions.isTLOUP1 and not noesis.optWasInvoked('-ndlegacyhelpers'):
-				self.deformationRig = inc_nd_skeleton.readDeformationRig(
-					bs.getBuffer(), xformsOffset, boneNames,
-					[entry[1] for entry in parentList], self.boneMap)
-				if self.deformationRig:
-					for boneIndex, matrix in enumerate(self.deformationRig.localBind):
-						bone = self.boneList[startBoneIdx + boneIndex]
-						nativeMatrix = NoeMat43((
-							NoeVec3((matrix[0], matrix[1], matrix[2])),
-							NoeVec3((matrix[4], matrix[5], matrix[6])),
-							NoeVec3((matrix[8], matrix[9], matrix[10])),
-							NoeVec3((matrix[3] * GlobalScale, matrix[7] * GlobalScale, matrix[11] * GlobalScale))))
-						if boneIndex in self.deformationRig.mainBones:
-							previousMatrix = bone.getMatrix()
-							if max(abs(nativeMatrix[row][axis] - previousMatrix[row][axis])
-									for row in range(4) for axis in range(3)) > 0.001:
-								raise ValueError('native bind convention does not match animation joint: ' + bone.name)
-						bone.setMatrix(nativeMatrix)
-						parent = self.deformationRig.parents[boneIndex]
-						bone.parentIndex = startBoneIdx + parent if parent >= 0 else -1
-					print('[NDRig] native inverse binds: %d bones; bind-space followers: %d; compatibility constraints: %d' %
-						(boneCount, len(self.deformationRig.followers), len(self.deformationRig.constraints)))
+				try:
+					self.applyNativeBind(bs.getBuffer(), xformsOffset, boneNames, [entry[1] for entry in parentList],
+						dict(zip(self.boneMap, animationBind)), startBoneIdx, channelNames)
+				except ValueError as error:
+					self.deformationRig = None
+					print('[NDRig] native helper binds are unusable, falling back to guessed helpers:', error)
 						
 		if self.geoOffset:
 			start = self.geoOffset[1]
@@ -2298,33 +2362,27 @@ def pakLoadModel(data, mdlList):
 
 		if noDialog:
 			needSkelForAnims = bool(animClips) and not pak.boneList and not pak.submeshes
-			if ((pak.submeshes and pak.submeshes[0].skinDesc and not pak.boneList) or needSkelForAnims) and dialogOptions.doLoadBase:
-				guessedName = None
-				if needSkelForAnims:
-					# exact match by the clips' SkelID beats filename guessing
-					guessedName = _findSkelPakForAnims(animClips, gameName)
-					if guessedName:
-						print("Animation SkelID matched skeleton:", guessedName)
-				if not guessedName:
-					guessedName = pak.path.replace(".pak", ".skel.pak")
-					bestHint = ''
-					for key, value in baseSkeletons[gameName].items():
-						if key in pak.path.lower() and len(key) > len(bestHint):
-							guessedName = BaseDirectories[gameName] + value
-							bestHint = key
-				skelPath = guessedName
-
-				if not skelPath or not rapi.checkFileExists(skelPath):
-					print('[NDAnim] required skeleton was not found:', skelPath)
-					return 0
-				if skelPath and rapi.checkFileExists(skelPath):
-					pak.basePak = PakFile(NoeBitStream(rapi.loadIntoByteArray(skelPath)), {'path':skelPath})
-					pak.basePak.readPak()
-					pak.boneList = pak.basePak.boneList
-					pak.boneMap = pak.basePak.boneMap
-					pak.boneDict = pak.basePak.boneDict
+			needSkelForModel = bool(pak.submeshes) and any(mesh.skinDesc for mesh in pak.submeshes) and not pak.boneList
+			if (needSkelForAnims or needSkelForModel) and dialogOptions.doLoadBase:
+				skelId = _mainAnimSkeletonId(animClips) if needSkelForAnims else pak.modelSkelId
+				skelPath = _findSkelPakById(skelId, gameName, pak.path)
+				if skelPath:
+					print('[NDRig] SkelID %08X matched skeleton: %s' % (skelId, skelPath))
+				elif skelId:
+					print('[NDRig] no configured skeleton pak has SkelID %08X' % skelId)
+					if needSkelForAnims:
+						return 0
+					print('[NDRig] loading the mesh without bones instead of guessing a skeleton')
 				else:
-					print("Failed to load Skeleton", skelPath or "[No path found]")
+					# Older games carry no skeleton reference to match against.
+					guess = _guessSkelByName(pak.path, gameName)
+					skelPath = os.path.join(BaseDirectories[gameName], guess) if guess else pak.path.replace(".pak", ".skel.pak")
+					if not rapi.checkFileExists(skelPath):
+						print('[NDAnim] required skeleton was not found:', skelPath)
+						return 0
+				if skelPath:
+					pak.loadBaseSkeleton(skelPath)
+					pak.boneDict = pak.basePak.boneDict
 			pak.loadGeometry()
 			extraParts = inc_nd_modelparts.readModelPartSpecs(noesis.optGetArg('-modelparts')) if noesis.optWasInvoked('-modelparts') else []
 		else:
@@ -2422,7 +2480,9 @@ def pakLoadModel(data, mdlList):
 						print('[NDRig] strap anchors taken from body skin weights: %d of %d strap bases' % (anchored,
 							sum(1 for constraint in deformationRig.constraints.values() if constraint['kind'] == 'strap')))
 				SkinSamples = None
-				if deformationRig and deformationRig.constraints:
+				if deformationRig and deformationRig.program:
+					print('[NDRig] posing helper bones with the joint program; cloth, hair and backpack inertia are not simulated')
+				elif deformationRig and deformationRig.constraints:
 					print('[NDRig] baking bind-preserving twist/strap compatibility constraints; native RBF and cloth physics are not evaluated')
 				anims = inc_nd_anim.buildNoesisAnims(
 					animClips, pak.boneList, boneMap=animBoneMap or None,
@@ -2433,6 +2493,9 @@ def pakLoadModel(data, mdlList):
 				if anims:
 					for m in mdlList:
 						m.setAnims(anims)
+					if noesis.optWasInvoked('-anims'):
+						for anim in anims:
+							print('[NDAnim] source timing: %d frames @ %r fps: %s' % (anim.sourceFrames, anim.frameRate, anim.name))
 					print("[NDAnim] attached %d animation(s)" % len(anims))
 				else:
 					print("[NDAnim] %d clip(s) found, but none produced keyframes:"

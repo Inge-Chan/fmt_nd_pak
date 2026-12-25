@@ -25,7 +25,7 @@ class RuntimeTests(unittest.TestCase):
         result = self.prepare(source=self.source)
         destination = runtime.runtime_directory(self.project)
         self.assertTrue(result["installed"])
-        self.assertEqual(len(result["deployment"]["changed"]), 6)
+        self.assertEqual(len(result["deployment"]["changed"]), 7)
         self.assertEqual((destination / "plugins/python/fmt_nd_pak.py").read_bytes(),
                          (self.project / "fmt_nd_pak.py").read_bytes())
         self.assertFalse((destination / "private.pak").exists())
@@ -131,7 +131,7 @@ class RuntimeTests(unittest.TestCase):
         config = self.project / "NDConfig.json"
         config.write_text('{"version": 1}', encoding="utf-8")
         result = self.prepare(source=self.source)
-        self.assertEqual(len(result["deployment"]["managed_files"]), 7)
+        self.assertEqual(len(result["deployment"]["managed_files"]), 8)
         deployed = runtime.runtime_directory(self.project) / "plugins/python/NDConfig.json"
         self.assertEqual(deployed.read_bytes(), config.read_bytes())
         runtime.verify_runtime(self.project)

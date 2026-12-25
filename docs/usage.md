@@ -28,10 +28,14 @@ Part II 的 PC 路径先于通用 `pc/main` 分支识别。移动或重命名资
 ## GUI 预览
 
 1. 修改插件或配置后，关闭旧 Noesis 再启动，避免继续使用已加载的 Python 模块。
-2. 打开已有蒙皮的模型 PAK，确认 `Game` 与 `Base` 正确，保留 `Load Base`。
+2. 打开已有蒙皮的模型 PAK，确认 `Game` 正确，保留 `Load Base`。`Base` 会按模型或动画引用的 SkelID 自动选中；切换 `Game` 后重新选择。
 3. 在文件列表中双击需要的动画包，确认它进入待加载列表，再选择 Load。
-4. 检查日志中的目标 SkelID、过滤数量和实际挂接动作数。
+4. 检查日志中的目标 SkelID、过滤数量和实际挂接动作数。动作列表按时长从短到长排列。
 5. 播放、拖动时间轴或切换动作，检查网格是否真正随多根骨骼变形。
+
+GUI 会一次构建动画包中所有匹配当前骨架的动作，期间窗口没有响应。每一帧都要计算全部辅助骨，157 条、2860 帧的检视包约需一分钟，几万帧的大包可能要十几分钟。只看一条动作时，用下文的命令行加 `-animclip` 更快。
+
+日志出现 `no configured skeleton pak has SkelID ...` 时，表示已配置的游戏目录里没有对应骨架文件。GUI 会留空 `Base` 供手动选择；命令行会以无骨骼网格载入模型，动画包则直接失败。插件不会改用名字相近的骨架。美末 2 模型可以引用只存在于美末 1 的骨架，两个资源根都配置后会自动找到。
 
 打开 `ellie-costume-01-torso.pak` 时，GUI 可自动应用 `NDPartPresets.json` 中的 11 项附加部件；显式 `-modelparts` 优先于该自动预设。
 
@@ -80,7 +84,7 @@ $log = Join-Path (Get-Location).Path "artifacts\stumble_$run.log"
   -modelparts $parts -animclip 'stumble-90-l-2m' -logfile $log
 ```
 
-此段沿用上一节的 `$Noesis`、`$data`、`$run` 和输出目录。去掉 `-animclip` 可加载目标包的 22 条动作，但已知多 take 时间范围问题尚未解决；优先从单动作验证开始。
+此段沿用上一节的 `$Noesis`、`$data`、`$run` 和输出目录。去掉 `-animclip` 可加载目标包的 22 条动作，写出需要较长时间；优先从单动作验证开始。
 
 清单中的 `${TLOU2}` 由插件解析，不是要求 PowerShell 替换 JSON 文件内容。跨游戏材质/贴图库混合尚未随此灰模样本验证。
 
@@ -135,9 +139,12 @@ $log = Join-Path (Get-Location).Path "artifacts\stumble_$run.log"
 | `-animclip <name>` | 精确动作名过滤，大小写不敏感 |
 | `-modelparts <...>` | 分号路径列表，或 `@清单.json` |
 | `-animadditive` | 实验性绑定姿势参考叠加，默认关闭 |
+| `-ndcompathelpers` | 用近似约束代替骨架自带的关节程序：加载更快，肩、肘、膝和手指的修正骨停在绑定姿势 |
 | `-ndlegacyhelpers` | 旧辅助骨行为对照，不用于声称新修复正确 |
 | `-lods` | 包含更多 LOD，亦影响旧 PAK 注入路径 |
 | `-meshfile` / `-texfolder` / `-t` / `-bones` | 旧 PAK 注入参数，不是动画编码器 |
+
+日志中的 `[NDRig]` 行说明辅助骨的来源：`joint program` 表示按骨架自带的程序求值；`compatibility constraints` 表示近似约束，若该骨架的程序不受支持，后面会给出原因。
 
 `-fbxmultitake` 和 `-logfile` 是所用 Noesis 命令行中的宿主选项，不由本插件实现。导出动画时不要加 `-noanims`。
 
@@ -148,4 +155,4 @@ python -B tools/check_fbx_animation.py <新FBX路径> --animation ellie-inspect-
 python -B tools/fbx_skin_audit.py <新FBX路径> --filter shirt --top 12
 ```
 
-第一项检查网格、多骨蒙皮、动作名及有限曲线；第二项列出权重关联和骨链。**二者都不替代源末帧、take 范围或逐帧姿态验收。**
+第一项检查网格、多骨蒙皮、动作名及有限曲线；第二项列出权重关联和骨链。**二者都不替代逐帧姿态验收**；需要核对源时序时使用 [导出工具](runtime.md)。

@@ -7,10 +7,13 @@ validation layer, not a property inferred from successful keyframe decoding.
 """
 
 from inc_noesis import *
+import gc
+import operator
 import struct
+from inc_nd_skeleton import MIN_HOST_SCALE
 
 ANIM_CLIP_MAGIC = 0x41430102
-ANIM_DECODER_VERSION = '2026-11-03-cleanup'
+ANIM_DECODER_VERSION = '2026-12-24b'
 SENTINEL = 74565            # 0x12345
 RES_HDR_SIZE = 0x30
 _FNV_BASIS = 0xcbf29ce484222325
@@ -122,12 +125,32 @@ class NDAnimChannel:
         self.scales = []            # NoeVec3 per frame
 
 
+# u32 at ANIM payload +0x04. In the Part I paks bit 1 marks additive clips: it
+# agrees with the bind pose on every clip whose constant translations settle
+# the question (29755 of 34085, no contradiction).
+ANIM_FLAG_ADDITIVE = 0x2
+
+# Noesis turns keyframes into K = int(float32(last key time) * fps) samples
+# spaced (last key time / K) apart. Ending on the last source frame therefore
+# loses that frame, and float32 rounding can lose a second one, which also
+# stretches every sample in between. Holding the final pose for just over one
+# more frame makes K the source frame count and keeps sample i on source
+# frame i to within this fraction of a frame.
+HOST_HOLD_FRAMES = 0.001
+
+
+def hostClipEnd(numFrames, frameRate):
+    """Time of the trailing hold key that makes Noesis sample every frame."""
+    return (numFrames + HOST_HOLD_FRAMES) / frameRate
+
+
 class NDAnimClip:
     """A single ANIM resource item."""
 
     def __init__(self, name, nameHash):
         self.name = name
         self.nameHash = nameHash
+        self.flags = None             # u32 at ANIM payload +0x04, None if unknown
         self.skelId = None            # u32 at ANIM payload +0x20: target skeleton
         self.numFrames = 0
         self.frameRate = 30.0
@@ -180,6 +203,9 @@ class NDAnimSegment:
         self.unsupportedOpcodes = set()
         self.constScales = []
         self.frameDataOffset = 0
+        self.constFloats = []         # op25: (channel, value)
+        self.floatSources = {}        # op12: float slot -> byte offset in a frame
+        self.floatEntries = []        # op17: (float slot, channel)
 
 
 def _isFinite(pos):
@@ -220,6 +246,9 @@ OP_KC_SLERP = 16         # rotations
 OP_POST_QUAT_LOG = 29    # reference quaternions (s16 interleaved)
 OP_POST_QUAT_LOG_PCA = 30
 OP_COPY_UNIFORM = 11     # per-joint bit-width table
+OP_COPY_UNIFORM_FLOATS = 12   # raw float32 channels in the frame data
+OP_KC_LERP_FLOATS = 17        # their output channels
+OP_CONST_FLOATS = 25          # constant float channels
 _QUAT_SCALE15 = 1.4142135623730951 / float(1 << 15)
 
 
@@ -512,6 +541,33 @@ def decodeSegmentFrames(reader, clip, seg):
                                          (joint, operation))
                     destination.setdefault(joint, []).append((frame, value))
     return posKeys, rotKeys
+
+
+def decodeFloatChannels(reader, clip):
+    """Float channels of a clip as {(segment index, channel): values}.
+
+    values holds one entry per frame, or a single one for constants. Channels
+    are numbered within the joint group that the segment belongs to. They carry
+    rig controls such as backpack weights and neck muscle inputs."""
+    channels = {}
+    for index, seg in enumerate(clip.segments):
+        for channel, value in seg.constFloats:
+            channels[(index, channel)] = [value]
+        for slot, channel in seg.floatEntries:
+            offset = seg.floatSources.get(slot)
+            if offset is None or offset + 4 > seg.bytesPerFrame:
+                continue
+            values = []
+            for frame in range(clip.numFrames):
+                bits = readBitRun(reader, clip.clipOffset + seg.animOffset + frame * seg.bytesPerFrame + offset, 0, 32)
+                value = None if bits is None else _bitsToFloat(bits)
+                if value is None or not _isFinite((value,)):
+                    values = None
+                    break
+                values.append(value)
+            if values:
+                channels[(index, channel)] = values
+    return channels
 
 
 class NDAnimReader:
@@ -863,7 +919,29 @@ class NDAnimReader:
                         if _isFinite(vec):
                             destination = seg.constScales if v % 48 == 0 else seg.constPositions
                             destination.append((seg.jbase + v // 48, vec))
-                elif opcode not in (12, 17, 25):
+                elif opcode == OP_CONST_FLOATS:
+                    dataBase = tableBase + 2 * n
+                    for index in range(n):
+                        output = self.u16(tableBase + 2 * index)
+                        value = self.f32(dataBase + 4 * index)
+                        if output is None or value is None or not _isFinite((value,)):
+                            continue
+                        seg.constFloats.append((output // 4, value))
+                elif opcode == OP_COPY_UNIFORM_FLOATS:
+                    # Four floats share one 32-byte KeyCache row.
+                    widthStride = 1 if ops[0] & 0x8000 else 0
+                    bits = 0
+                    for index in range(n):
+                        width = self.u8(tableBase + widthStride * index)
+                        if width == 32:
+                            seg.floatSources[4 * kc0 + index] = ops[4] + bits // 8
+                        bits += width or 0
+                elif opcode == OP_KC_LERP_FLOATS:
+                    for index in range(n):
+                        output = self.u16(tableBase + 2 * index)
+                        if output is not None:
+                            seg.floatEntries.append((4 * kc0 + index, output // 4))
+                else:
                     seg.unsupportedOpcodes.add(opcode)
         return clip.segments
 
@@ -927,6 +1005,7 @@ class NDAnimReader:
             # +0x20 of the ANIM payload is the target skeleton's id; the same
             # 32-bit value appears inside the matching *-skel.pak. Clips in
             # one pak can target different skeletons (props, other actors).
+            clip.flags = self.u32(payload + 4)
             clip.skelId = self.u32(payload + 0x20)
             clipOffset = self.ptrAt(payload + 8)
             if clipOffset is not None and clipOffset + 0x30 < len(self._bytes()):
@@ -1003,10 +1082,11 @@ def bindPoseFromJointHierarchy(pak, reader, padSize=48):
 def clipIsAdditive(clip):
     """Additive clips carry DELTAS from the bind pose, not absolute values.
 
-    Data rule: a real clip's constant translations are bone lengths (95% of
-    them match the bind pose), an additive clip's are near-zero deltas. Name
-    fallback for clips without constant positions: ND names additive clips
-    with an -add suffix ('bindpose-add', 'facial-half-blink--add')."""
+    The clip's own flag decides. The guess below is only for clips built
+    without a header: near-zero constant translations, or ND's -add suffix.
+    On its own it mistakes facial and spine deltas for absolute poses."""
+    if clip.flags is not None:
+        return bool(clip.flags & ANIM_FLAG_ADDITIVE)
     n = 0
     z = 0
     for seg in clip.segments:
@@ -1035,6 +1115,17 @@ def resolveChannelNames(clips, boneList=None):
     return clips
 
 
+class _Key(tuple):
+    """What the host reads from a NoeKeyFramedValue, made from a (time, value)
+    pair. The original validates its value and carries a dictionary, which is
+    slow and heavy for the hundreds of thousands of keys in a pack."""
+    __slots__ = ()
+    time = property(operator.itemgetter(0))
+    value = property(operator.itemgetter(1))
+    componentIndex = 0
+    flags = 0
+
+
 def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
                             bindPose=None, deformationRig=None):
     """Turn the decoded per-segment streams into NoeKeyFramedBone objects.
@@ -1048,7 +1139,7 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
     built with (fmt_nd_pak: mat = NoeQuat(fileQuat).transpose().toMat43(),
     mat[3] = filePos * GlobalScale). Raw file values sent as keys collapse
     the whole skeleton into a ball at 1/GlobalScale size with inverted
-    rotations - hence the transpose() and the scale factor here.
+    rotations - hence the conjugate and the scale factor here.
 
     ADDITIVE clips (deltas from the bind pose) are composed onto bindPose
     (t = t_bind + t_delta, q = q_bind * q_delta) so they play as poses
@@ -1084,13 +1175,12 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
         if addMode and joint < len(bindPose):
             bt = bindPose[joint][0]
             p = (bt[0] + p[0], bt[1] + p[1], bt[2] + p[2])
-        return NoeKeyFramedValue(t, NoeVec3((p[0] * scale, p[1] * scale,
-                                             p[2] * scale)))
+        return _Key((t, (p[0] * scale, p[1] * scale, p[2] * scale)))
 
     def keyQuat(t, joint, q):
         if addMode and joint < len(bindPose):
             q = quatMul(bindPose[joint][1], q)
-        return NoeKeyFramedValue(t, NoeQuat(q).transpose())
+        return _Key((t, (-q[0], -q[1], -q[2], q[3])))
 
     trans = {}
     rots = {}
@@ -1124,7 +1214,8 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
                 continue
             bone = toBone(joint)
             if bone not in scales:
-                scales[bone] = [NoeKeyFramedValue(0.0, NoeVec3(value))]
+                scales[bone] = [_Key((0.0, tuple(
+                    axis if abs(axis) >= MIN_HOST_SCALE else MIN_HOST_SCALE for axis in value)))]
 
     out = []
     for b in sorted(set(trans) | set(rots) | set(scales)):
@@ -1134,32 +1225,31 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
         if b in trans:
             kf.setTranslation(trans[b])
         if b in scales:
-            kf.setScale(scales[b], noesis.NOEKF_SCALE_VECTOR_3)
+            kf.setScale(scales[b], noesis.NOEKF_SCALE_TRANSPOSED_VECTOR_3)
         out.append(kf)
     if out and clip.numFrames > 1:
-        endTime = (clip.numFrames - 1) * dt
-        keyLists = [keys for bone in out for keys in
-                    (bone.rotationKeys, bone.translationKeys, bone.scaleKeys) if keys]
-        if keyLists and max(keys[-1].time for keys in keyLists) < endTime:
-            keyLists[0].append(NoeKeyFramedValue(endTime, keyLists[0][-1].value))
+        keys = next(keys for bone in out for keys in
+                    (bone.rotationKeys, bone.translationKeys, bone.scaleKeys) if keys)
+        keys.append(_Key((hostClipEnd(clip.numFrames, 1.0 / dt), keys[-1].value)))
     if out and deformationRig is not None:
         tracks = {}
         for bone in out:
             tracks[bone.boneIndex] = {
-                'translation': [(key.time, tuple(key.value[axis] / scale for axis in range(3)))
-                                for key in bone.translationKeys],
-                'rotation': [(key.time, (-key.value[0], -key.value[1], -key.value[2], key.value[3]))
-                             for key in bone.rotationKeys],
-                'scale': [(key.time, tuple(key.value[axis] for axis in range(3)))
-                          for key in bone.scaleKeys]}
-        for boneIndex, samples in sorted(deformationRig.bake(clip.numFrames, clip.frameRate, tracks).items()):
+                'translation': [(time, (x / scale, y / scale, z / scale))
+                                for time, (x, y, z) in bone.translationKeys],
+                'rotation': [(time, (-x, -y, -z, w)) for time, (x, y, z, w) in bone.rotationKeys],
+                'scale': list(bone.scaleKeys)}
+        # Additive channels are offsets like the joints, so they are left out.
+        channels = {} if addMode else decodeFloatChannels(reader, clip)
+        baked = deformationRig.bake(clip.numFrames, clip.frameRate, tracks, channels)
+        times = [frame / clip.frameRate for frame in range(clip.numFrames)]
+        for boneIndex, values in sorted(baked.items()):
             bone = NoeKeyFramedBone(boneIndex)
-            bone.setTranslation([NoeKeyFramedValue(time, NoeVec3(tuple(value * scale for value in position)))
-                                 for time, position, rotation, size in samples])
-            bone.setRotation([NoeKeyFramedValue(time, NoeQuat(rotation).transpose())
-                              for time, position, rotation, size in samples])
-            bone.setScale([NoeKeyFramedValue(time, NoeVec3(size))
-                           for time, position, rotation, size in samples], noesis.NOEKF_SCALE_VECTOR_3)
+            positions = [(x * scale, y * scale, z * scale) for x, y, z in values['translation']]
+            rotations = [(-x, -y, -z, w) for x, y, z, w in values['rotation']]
+            bone.setTranslation(list(map(_Key, zip(times, positions))))
+            bone.setRotation(list(map(_Key, zip(times, rotations))))
+            bone.setScale(list(map(_Key, zip(times, values['scale']))), noesis.NOEKF_SCALE_TRANSPOSED_VECTOR_3)
             out.append(bone)
     return out
 
@@ -1177,14 +1267,18 @@ def buildNoesisAnims(clips, boneList, boneMap=None, scale=1.0,
     scale: fmt_nd_pak's GlobalScale - bone matrices carry filePos * scale,
     so keyframe translations must too.
     bindPose: list of ((tx,ty,tz),(qx,qy,qz,qw)) in anim-joint order (from
-    bindPoseFromJointHierarchy); used to compose additive clips."""
+    bindPoseFromJointHierarchy); used to compose additive clips.
+
+    The result is ordered from the shortest clip to the longest. Noesis' FBX
+    writer never lowers a take's end time below that of an earlier take, so
+    any other order gives short clips the range of a longer neighbour."""
     if not boneList:
         return []
     boneIndexByName = {}
     for i, bone in enumerate(boneList):
         boneIndexByName[bone.name] = i
 
-    anims = []
+    built = []
     mismatched = 0
     skipped = []
     seen = set()
@@ -1205,15 +1299,22 @@ def buildNoesisAnims(clips, boneList, boneMap=None, scale=1.0,
         # Per-joint decoded motion takes priority: positions and rotations come
         # straight out of the clip's own bit stream, mapped to bones through
         # the per-segment KeyCache tables and the skeleton's boneMap.
+        # Keys never form cycles, but the collector would rescan them over and
+        # over while they pile up.
+        collecting = gc.isenabled()
+        gc.disable()
         try:
             decoded = _keyFramedBonesFromDecode(clip, boneList, boneMap, scale,
                                                bindPose, deformationRig)
         except Exception as error:
             skipped.append((clip.name, str(error)))
             continue
+        finally:
+            if collecting:
+                gc.enable()
         if decoded:
-            anims.append(NoeKeyFramedAnim(clip.name, boneList, decoded,
-                                          clip.frameRate))
+            built.append((clip, NoeKeyFramedAnim(clip.name, boneList, decoded,
+                                                 clip.frameRate)))
             continue
         for channel in clip.channels:
             if not channel.name or channel.name not in boneIndexByName:
@@ -1233,8 +1334,12 @@ def buildNoesisAnims(clips, boneList, boneMap=None, scale=1.0,
                     for f, t in enumerate(channel.translations)])
             kfBones.append(kfBone)
         if kfBones:
-            anims.append(NoeKeyFramedAnim(clip.name, boneList, kfBones,
-                                          clip.frameRate))
+            built.append((clip, NoeKeyFramedAnim(clip.name, boneList, kfBones,
+                                                 clip.frameRate)))
+    anims = []
+    for clip, anim in sorted(built, key=lambda entry: (entry[0].numFrames - 1) / entry[0].frameRate):
+        anim.sourceFrames = clip.numFrames
+        anims.append(anim)
     if mismatched:
         print('[NDAnim] excluded %d clip(s) for a different skeleton; target=%08X' %
               (mismatched, targetSkelId))

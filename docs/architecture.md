@@ -19,7 +19,7 @@ Noesis 打开 PAK
       顶点 / 索引 / 蒙皮 / 可选贴图
     buildNoesisAnims
       decodeSegmentFrames → boneMap → 父局部 TRS
-      DeformationRig.bake → 辅助骨键值
+      DeformationRig.bake → JointProgram.run → 辅助骨键值
     NoeModel + NoeKeyFramedAnim
   Noesis 预览 / 宿主 FBX 写出
 ```
@@ -55,9 +55,17 @@ ANIM 可能嵌套在顶层资源内部，因此动画读取使用经过多个字
 
 ### `inc_nd_skeleton.py`
 
-从受支持的骨架头读取全量逆绑定矩阵，恢复绑定空间，建立 twist 与肩带兼容约束。
+从受支持的骨架头读取全量逆绑定矩阵，恢复绑定空间，并把辅助骨烘焙成普通局部 TRS。`DeformationRig.useProgram()` 启用骨架自带的关节程序；程序含有不支持的指令，或在绑定姿势下得不到绑定位置时，保留 twist 与肩带的近似约束，原因写入 `programIssue` 和日志。
 
-肩带可根据附近身体顶点的实际蒙皮权重选择锚点，再烘焙成普通局部 TRS。它不运行游戏的 RBF、IK、碰撞、惯性或布料系统。
+导出的层级与源层级有三处不同，目的是让结果只用普通 TRS 就能表达：
+
+- `X_helper` 挂在主骨 `X` 下，没有父级的辅助骨挂在根骨下。
+- 被拉伸的辅助骨不带子骨，它的子骨挂到上方第一个不拉伸的关节。
+- 以负缩放制作的辅助骨，在绑定和每个姿势中同时翻转对应轴。蒙皮结果不变，但宿主写 FBX 时会丢掉负号。
+
+### `inc_nd_rig.py`
+
+解码并运行骨架自带的关节程序，只依赖标准库，不知道宿主的存在。`JointProgram` 把整个程序译成一串无参数的步骤，共用一块平铺的浮点内存；`limit()` 只保留目标骨骼需要的步骤，并返回真正有影响的动画关节。格式见 [动画格式](animation-format.md) 第 8 节。
 
 ### `inc_nd_modelparts.py`
 
@@ -75,7 +83,8 @@ ANIM 可能嵌套在顶层资源内部，因此动画读取使用经过多个字
 4. 动画 TRS 是父局部空间；骨列表经过 `multiplyBones` 后是世界空间。
 5. 文件位置、模型变换与关键帧必须使用一致的 `GlobalScale`。
 6. 动画 SkelID 必须与实际目标骨架匹配；部件本身也需要独立核对兼容性。
-7. 辅助骨兼容层不能通过修改主骨键值或原始权重掩盖错误。
+7. 辅助骨烘焙不能通过修改主骨键值或原始权重掩盖错误。
+8. 缩放键必须用 `NOEKF_SCALE_TRANSPOSED_VECTOR_3`。普通向量类型把缩放乘在父级一侧，非均匀缩放的骨骼会被剪切。
 
 ## 验证适配层
 
@@ -89,7 +98,7 @@ ANIM 可能嵌套在顶层资源内部，因此动画读取使用经过多个字
 
 `tools/setup_runtime.py` 负责受控安装和部署，`tools/export_animation.py` 启动新 Noesis 子进程，保存声明输入/工具版本及实际导出结果。工具运行在系统 Python，不属于内嵌 Python 3.2 的插件代码。
 
-该层只报告 `structure_passed`，将源时序和姿态标记为 `not_checked`。操作说明见 [运行时文档](runtime.md)。
+该层在 `structure_passed` 之外，把每条动作的首末采样与 take 范围和插件日志中的源帧数、帧率对照，写入 `timing_validation`；姿态仍标记为 `not_checked`。操作说明见 [运行时文档](runtime.md)。
 
 ## 暂不重构的部分
 

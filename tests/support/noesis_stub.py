@@ -45,8 +45,9 @@ class NoeKeyFramedBone:
     def setTranslation(self, keys, *args, **kwargs):
         self.translationKeys = keys
 
-    def setScale(self, keys, *args, **kwargs):
+    def setScale(self, keys, scaleType=2, *args):
         self.scaleKeys = keys
+        self.scaleType = scaleType
 
 
 class NoeKeyFramedAnim:
@@ -95,6 +96,7 @@ noesis = types.ModuleType("noesis")
 for name, value in (
         ("NOEKF_ROTATION_QUATERNION_4", 0), ("NOEKF_TRANSLATION_VECTOR_3", 1),
         ("NOEKF_SCALE_SCALAR_1", 2), ("NOEKF_SCALE_VECTOR_3", 3),
+        ("NOEKF_SCALE_TRANSPOSED_VECTOR_3", 4),
         ("NOEKF_INTERPOLATE_LINEAR", 0)):
     setattr(noesis, name, value)
 noesis.validateListType = lambda *args, **kwargs: None

@@ -21,7 +21,7 @@ ROOT_FILES = (
 DISTRIBUTION_DIRECTORIES = ("noex64", "plugins", "optionalplugins", "scenes")
 MANAGED_FILES = (
     "fmt_nd_pak.py", "inc_nd_anim.py", "inc_nd_skeleton.py",
-    "inc_nd_modelparts.py", "inc_nd_config.py", "NDPartPresets.json",
+    "inc_nd_rig.py", "inc_nd_modelparts.py", "inc_nd_config.py", "NDPartPresets.json",
 )
 LOCAL_PLUGIN_FILES = ("NDConfig.json", "NDTextureHashes.json", "NDRawDataStarts.json")
 CRITICAL_FILES = (
