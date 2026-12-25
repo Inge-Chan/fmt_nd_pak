@@ -45,11 +45,12 @@ python -B -m unittest discover -s tests -v
 - `anim-ellie-lose-balance.pak`
 - `ellie-skel.pak`
 - `anim-ellie-t1x-facial.pak`
+- `anim-tommy-t1x-facial.pak`、`t1x-tommy-skel.pak`
 - `base-male-skel.pak`、`base-female-skel.pak`
 - `prop-backpack-ellie-skel.pak`、`craft-backpack-ellie-skel.pak`
 - `t1x-joel-skel.pak`、`infected-skel.pak`、`dog-skel.pak`、`abby-skel.pak`
 
-检视集合先过滤 `1AE94937` 且排除增量动作，期望 157 条。失衡目标包期望 22 条，全部为 `AA644C88`，其中 4 条 15 fps、18 条 30 fps。
+脸部包期望 98 条带分段数据的动作，其中普通 38 条、增量 60 条。检视集合先过滤 `1AE94937` 且排除增量动作，期望 157 条。失衡目标包期望 22 条，全部为 `AA644C88`，其中 4 条 15 fps、18 条 30 fps。
 
 ### P1 服装检查
 
@@ -73,7 +74,7 @@ python -B -m unittest discover -s tests -v
 
 | 文件 | 项数 | 范围 |
 |---|---:|---|
-| `test_animation_pipeline.py` | 27 | 编码、骨骼与浮点通道、过滤、宿主采样规则、增量标志、排序与 3 项真实资源检查 |
+| `test_animation_pipeline.py` | 37 | 编码、多次装载、骨骼与浮点通道、过滤、宿主采样规则、增量标志与叠加、排序与 5 项真实资源检查 |
 | `test_joint_program.py` | 21 | 合成的关节程序、镜像与拉伸的辅助骨、程序被拒绝时的回退及 4 项真实骨架检查 |
 | `test_deformation_helpers.py` | 27 | 矩阵、绑定、零缩放与重名关节、近似 twist 与肩带约束及 7 项真实骨架/动画检查 |
 | `test_lose_balance_sample.py` | 7 | v55/v57 布局及 4 项真实模型/动作检查 |
@@ -83,16 +84,17 @@ python -B -m unittest discover -s tests -v
 | `test_skeleton_selection.py` | 17 | SkelID 读取、按 ID 选骨架、导入对话框与布局标志还原 |
 | `test_fbx_timing.py` | 6 | 合成 FBX 的逐 take 时间读取与源时序核对 |
 | `test_texture_index.py` | 17 | 不依赖宿主的合成字典索引接线检查 |
+| `test_texture_layout.py` | 10 | 按格式合成的贴图：字节数、去补齐、平台判断与加载时的取舍 |
 | `test_noesis_runtime.py` | 16 | 合成发行文件、指纹、部署、备份、路径边界和受管字节码清理 |
 | `test_noesis_export.py` | 14 | 输出保护、日志/数量/时序检查、失败记录、进程超时和导出驱动接线 |
 
-当前共 180 项，其中 23 项需要本地真实资源。早期 74、102、115、156 项的记录保留为历史批次；最近一次运行见 [证据 E16](evidence.md)。
+当前共 200 项，其中 25 项需要本地真实资源。早期 74、102、115、156、180 项的记录保留为历史批次；最近一次运行见 [证据 E18](evidence.md)。
 
 `test_joint_program.py` 的程序由 `tests/support/rig_fixture.py` 按格式现场生成，不含游戏数据。
 
 对话框测试执行真实的对话框类，但控件是替代品，不能替代在 Noesis 界面里操作一次。
 
-`test_texture_index.py` 使用临时合成字典替身，证明缓存组织和错误处理，不证明真实纹理已正确解码。
+`test_texture_index.py` 使用临时合成字典替身，证明缓存组织和错误处理；`test_texture_layout.py` 的合成贴图与游戏记录的字节数一致，但像素解码由宿主完成。两者都不证明真实纹理已正确解码，真实对照见 E18。
 
 两组 `test_noesis_*` 也使用合成运行时和受控进程替身，不执行假冒的 Noesis 二进制，不需要下载宿主。真实 Noesis 验证必须单独运行下述工具。
 
@@ -130,6 +132,12 @@ python -B tools/fbx_skin_audit.py <FBX路径> --filter strap --top 12
 
 - `t1x-ellie-skel`：手臂前伸的 `ellie-inspect-comic-ground-turn-back` 第 47 帧，检查肩、肩带和膝盖。
 - `t1x-joel-skel` 或 `base-male-skel`：手指和手腕有以负缩放制作的辅助骨，Ellie 的骨架没有。
+
+脸部动作另选一条普通的和一条增量的，例如 `facial-flinch-long-01` 与 `emotional-pose-fear-01`，后者导出时加 `--additive`。
+
+## 选择贴图样本
+
+高清字典里的贴图大多很宽，看不出行末补齐的问题。要检查模型包自带的小图，把资源根指向空目录再导出，例如 `ellie-head-01-u1-g1-v1.pak`，并与缩小后的高清贴图比较。
 
 ## 记录方式
 

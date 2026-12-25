@@ -4,7 +4,7 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 
 基于 alphaZomega 的 v1.53 插件继续开发，由 Inge 维护。当前重点是《最后生还者 Part I》的动画解码、原生骨架与模型部件组合，以及 FBX 正确性验证。
 
-> **开发中，非全资源兼容承诺。** 受测动画已能驱动蒙皮模型，FBX 的帧数、采样时刻和 take 范围已与源动画对齐；尚未对照游戏运行时姿态。美末 1 的辅助骨按骨架自带的关节程序求值，与游戏自身的求值代码逐项对照一致；布料、头发、背包惯性和运行时 IK 不模拟。完整边界见 [开发状态](docs/status.md)。
+> **开发中，非全资源兼容承诺。** 受测的身体与脸部动画已能驱动蒙皮模型，FBX 的帧数、采样时刻和 take 范围已与源动画对齐；尚未对照游戏运行时姿态。美末 1 的辅助骨按骨架自带的关节程序求值，与游戏自身的求值代码逐项对照一致；布料、头发、背包惯性和运行时 IK 不模拟。完整边界见 [开发状态](docs/status.md)。
 
 ## 仓库内容
 
@@ -31,7 +31,7 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 | 范围 | 当前定位 |
 |---|---|
 | TLOU Part I PC | 主要开发与回归对象；覆盖文档列出的模型及动画样本 |
-| TLOU Part II | 保留既有读取路径，增加特定 v57 模型/蒙皮样本验证；不承诺动画全面支持 |
+| TLOU Part II | 保留既有读取路径，增加特定 v57 模型/蒙皮样本验证，修正 PC 版贴图；不承诺动画全面支持 |
 | Uncharted 4 / The Lost Legacy | 保留上游功能；本轮没有重新完成这些游戏的真实资源验收 |
 | FBX 导出 | 由 Noesis 宿主写出；导出工具核对结构与源时序，不代表姿态已对照游戏 |
 | PAK 回写 | 独立的旧功能路径；v57 明确禁止回写，不等于 FBX 导出被禁用 |
@@ -103,7 +103,7 @@ $env:ND_MODEL_TEST_ROOT = 'D:\Games\TLOU2\build\pc\main\sp-common\actor97'
 python -B -m unittest discover -s tests -v
 ```
 
-当前受测动作集为 157 条 t1x 普通检视动作与 22 条失衡动作。测试层次、样本名称与结果口径见 [验证说明](docs/validation.md) 和 [证据索引](docs/evidence.md)。
+当前受测动作集为 157 条 t1x 普通检视动作、22 条失衡动作与 98 条脸部动作。测试层次、样本名称与结果口径见 [验证说明](docs/validation.md) 和 [证据索引](docs/evidence.md)。
 
 ## 文档导航
 

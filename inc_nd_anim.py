@@ -13,7 +13,7 @@ import struct
 from inc_nd_skeleton import MIN_HOST_SCALE
 
 ANIM_CLIP_MAGIC = 0x41430102
-ANIM_DECODER_VERSION = '2026-12-24b'
+ANIM_DECODER_VERSION = '2026-12-25a'
 SENTINEL = 74565            # 0x12345
 RES_HDR_SIZE = 0x30
 _FNV_BASIS = 0xcbf29ce484222325
@@ -183,6 +183,10 @@ class NDAnimSegment:
     and its table entry k lives at KeyCache slot operand[3]//32 + k. The op11
     width table is indexed by KeyCache slot as well, INCLUDING hole slots
     that no decompress command fills.
+
+    op11 may occur more than once. Facial segments restore translations, then
+    load the same slots again from further into the frame and restore the
+    rotations, so the slots only mean something in command order.
     """
 
     def __init__(self, jbase, tagCount):
@@ -191,18 +195,18 @@ class NDAnimSegment:
         self.animOffset = 0           # per-frame data offset (slot u32[2])
         self.bytesPerFrame = 0        # frame stride (slot u32[3] & 0xFFFF)
         self.commands = []
-        self.kcWidths = []            # op11: bit width per KeyCache slot
         self.kcRange = {}             # op27: kcSlot -> (base vec3, step vec3)
         self.kcRef = {}               # op29/op30: kcSlot -> reference quat
         self.posEntries = []          # op15: (kcSlot, global joint)
         self.rotEntries = []          # op16: (kcSlot, global joint)
         self.constRots = []           # op24: (global joint, quat)
         self.constPositions = []      # op22 mod48==32: (global joint, vec3)
-        self.decodeOperations = []
+        self.decodeOperations = []    # (name, entries) in command order; a
+                                      # 'load' lists (kcSlot, bit offset in a
+                                      # frame, bit width) from one op11
         self.kcPca = {}
         self.unsupportedOpcodes = set()
         self.constScales = []
-        self.frameDataOffset = 0
         self.constFloats = []         # op25: (channel, value)
         self.floatSources = {}        # op12: float slot -> byte offset in a frame
         self.floatEntries = []        # op17: (float slot, channel)
@@ -454,6 +458,17 @@ def quatMul(a, b):
             aw * bw - ax * bx - ay * by - az * bz)
 
 
+def quatRotate(q, v):
+    """Turn a vector by a unit quaternion, xyzw order."""
+    x, y, z, w = q
+    a = (y * v[2] - z * v[1] + w * v[0],
+         z * v[0] - x * v[2] + w * v[1],
+         x * v[1] - y * v[0] + w * v[2])
+    return (v[0] + 2.0 * (y * a[2] - z * a[1]),
+            v[1] + 2.0 * (z * a[0] - x * a[2]),
+            v[2] + 2.0 * (x * a[1] - y * a[0]))
+
+
 def decodeSegmentFrames(reader, clip, seg):
     """Decode one segment's per-frame positions and rotations.
 
@@ -469,39 +484,53 @@ def decodeSegmentFrames(reader, clip, seg):
                          sorted(seg.unsupportedOpcodes))
     if not seg.decodeOperations:
         return posKeys, rotKeys
-    if clip.numFrames < 1 or not seg.kcWidths:
-        raise ValueError('missing frame count or KeyCache width table')
-    bitOffsets = [0]
-    for width in seg.kcWidths:
-        bitOffsets.append(bitOffsets[-1] + width)
-    if seg.frameDataOffset * 8 + bitOffsets[-1] > seg.bytesPerFrame * 8:
-        raise ValueError('KeyCache bit widths exceed the frame stride')
+    if clip.numFrames < 1:
+        raise ValueError('missing frame count')
+    steps = []
+    loaded = {}
+    for operation, entries in seg.decodeOperations:
+        if operation == 'load':
+            if any(offset + width > seg.bytesPerFrame * 8 for slot, offset, width in entries):
+                raise ValueError('KeyCache bit widths exceed the frame stride')
+            loaded = dict(loaded)
+            loaded.update((slot, (offset, width)) for slot, offset, width in entries)
+            entries = (loaded, entries)
+        elif operation in ('range', 'smallest'):
+            for entry in entries:
+                # A group that never moves has neither frame data nor op11.
+                # Its descriptors must not ask for any bits then.
+                if entry[0] not in loaded and (
+                        operation == 'smallest' or any(vec3DescriptorWidths(entry[1]))):
+                    raise ValueError('KeyCache slot %d has no width' % entry[0])
+        steps.append((operation, entries))
 
     for frame in range(clip.numFrames):
-        frameBase = (clip.clipOffset + seg.animOffset +
-                     frame * seg.bytesPerFrame + seg.frameDataOffset)
+        frameBase = clip.clipOffset + seg.animOffset + frame * seg.bytesPerFrame
         cache = {}
-        for slot, width in enumerate(seg.kcWidths):
-            if width in (96, 128):
-                packed = readBitRun(reader, frameBase, bitOffsets[slot], width)
-                if packed is None:
-                    raise ValueError('truncated uncompressed KeyCache value')
-                cache[slot] = tuple(_bitsToFloat((packed >> (32 * axis)) & 0xFFFFFFFF)
-                                    for axis in range(width // 32))
+        windows = {}
 
         def bitWindow(slot):
-            if not 0 <= slot < len(seg.kcWidths):
-                raise ValueError('KeyCache slot %d has no width' % slot)
-            width = seg.kcWidths[slot]
+            offset, width = windows.get(slot, (0, 0))
             if width > 64:
                 raise ValueError('compressed operation uses an uncompressed slot')
-            packed = readBitRun(reader, frameBase, bitOffsets[slot], width)
+            packed = readBitRun(reader, frameBase, offset, width)
             if packed is None:
                 raise ValueError('truncated or unsupported KeyCache bit window')
             return packed << (64 - width)
 
-        for operation, entries in seg.decodeOperations:
-            if operation == 'range':
+        for operation, entries in steps:
+            if operation == 'load':
+                windows, entries = entries
+                for slot, offset, width in entries:
+                    # Whatever an earlier pass left in the slot is gone.
+                    cache.pop(slot, None)
+                    if width in (96, 128):
+                        packed = readBitRun(reader, frameBase, offset, width)
+                        if packed is None:
+                            raise ValueError('truncated uncompressed KeyCache value')
+                        cache[slot] = tuple(_bitsToFloat((packed >> (32 * axis)) & 0xFFFFFFFF)
+                                            for axis in range(width // 32))
+            elif operation == 'range':
                 previous = (0.0, 0.0, 0.0)
                 for slot, descriptor, parameters in entries:
                     previous = decodeRangeWindow(bitWindow(slot), descriptor,
@@ -722,10 +751,10 @@ class NDAnimReader:
         quat(xyzw), translation(xyz), scale(xyz) - verified to give
         unit-length quaternions on every bindpose clip tested.
 
-        Multi-frame channels are NOT a plain fp16 array: testing candidate
-        strides of 6..48 bytes over thousands of channels never exceeded a
-        ~22% unit-quaternion rate, so those are compressed too and are left
-        undecoded rather than emitting wrong values.
+        Multi-frame channels store one such record and then only the
+        components that change, so they have no fixed stride. The layout is in
+        docs/animation-format.md. They carry locators such as align, which no
+        bone in the model follows, and are left undecoded.
         """
         limit = len(self._bytes())
         if numFrames != 1:
@@ -803,19 +832,16 @@ class NDAnimReader:
                 tableBase = cmdBase + (ops[2] & ~3)
                 kc0 = (ops[3] >> 5) if len(ops) >= 4 else 0
                 if opcode == OP_COPY_UNIFORM:
-                    widths = []
+                    records = []
                     widthStride = 1 if ops[0] & 0x8000 else 0
+                    bits = 8 * ops[4] if len(ops) > 4 else 0
                     for j in range(n):
-                        w = self.u8(tableBase + widthStride * j)
-                        if w is None or w > 128:
-                            widths = []
-                            break
-                        widths.append(w)
-                    if widths and not seg.kcWidths:
-                        seg.kcWidths = widths
-                        seg.frameDataOffset = ops[4] if len(ops) > 4 else 0
-                    elif widths:
-                        seg.unsupportedOpcodes.add(OP_COPY_UNIFORM)
+                        width = self.u8(tableBase + widthStride * j)
+                        if width is None or width > 128:
+                            raise ValueError('invalid KeyCache bit width')
+                        records.append((kc0 + j, bits, width))
+                        bits += width
+                    seg.decodeOperations.append(('load', records))
                 elif opcode == OP_VEC3_RANGE:
                     records = []
                     descriptorBase = tableBase + 16 * n
@@ -1141,9 +1167,12 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
     the whole skeleton into a ball at 1/GlobalScale size with inverted
     rotations - hence the conjugate and the scale factor here.
 
-    ADDITIVE clips (deltas from the bind pose) are composed onto bindPose
-    (t = t_bind + t_delta, q = q_bind * q_delta) so they play as poses
-    instead of collapsing the skeleton onto the floor.
+    ADDITIVE clips (deltas from the bind pose) are composed onto bindPose so
+    they play as poses instead of collapsing the skeleton onto the floor. The
+    deltas are written in the joint's own frame:
+        t = t_bind + rotate(q_bind, t_delta),  q = q_bind * q_delta
+    Body clips hardly show the turn, their translations being almost zero.
+    Faces are posed by translation and bulge without it.
 
     Constant channels (op22 translations / op24 rotations) are emitted as a
     single key so constant-posed joints hold their pose instead of the bind
@@ -1173,7 +1202,8 @@ def _keyFramedBonesFromDecode(clip, boneList, boneMap=None, scale=1.0,
 
     def keyVec(t, joint, p):
         if addMode and joint < len(bindPose):
-            bt = bindPose[joint][0]
+            bt, bq = bindPose[joint]
+            p = quatRotate(bq, p)
             p = (bt[0] + p[0], bt[1] + p[1], bt[2] + p[2])
         return _Key((t, (p[0] * scale, p[1] * scale, p[2] * scale)))
 
@@ -1336,6 +1366,9 @@ def buildNoesisAnims(clips, boneList, boneMap=None, scale=1.0,
         if kfBones:
             built.append((clip, NoeKeyFramedAnim(clip.name, boneList, kfBones,
                                                  clip.frameRate)))
+        elif not clip.segments:
+            skipped.append((clip.name, 'streamed; the pak only holds its -chunk-0 and -chunk-last, '
+                                       'the rest is in animstream97'))
     anims = []
     for clip, anim in sorted(built, key=lambda entry: (entry[0].numFrames - 1) / entry[0].frameRate):
         anim.sourceFrames = clip.numFrames

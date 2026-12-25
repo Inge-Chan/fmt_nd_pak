@@ -34,6 +34,7 @@ Noesis 注册、GUI、路径配置接入、模型加载和旧 PAK 回写集中�
 - `checkResItem()` 识别骨架、几何与 VRAM 描述。
 - `readPak()` 读取骨架、网格描述符和材质。
 - `loadGeometry()` 将顶点流、索引和权重交给 `rapi.rpg*`。
+- `loadVRAM()` 读取贴图，去掉 PC 版布局的行末补齐；P2 先由 `hasTiledTextures()` 判断是不是 PS4 平铺数据。
 - `pakLoadModel()` 组织主包、基础骨架、附加部件与动画包。
 - `pakWriteModel()` 是 PAK 注入路径，**不是 FBX 导出器**。
 
@@ -49,7 +50,7 @@ read → readClipHeader → readSegments
      → _keyFramedBonesFromDecode → buildNoesisAnims
 ```
 
-`NDAnimClip` 保存 clip 元数据及分段；`NDAnimSegment` 保存 KeyCache 位宽、解码操作和散射目标。早期的单槽解码、位宽三等分和扫描绑定姿势猜测路径已删除。
+`NDAnimClip` 保存 clip 元数据及分段；`NDAnimSegment` 按命令顺序保存 KeyCache 装载、解码和散射操作，同一段可以多次装载。早期的单槽解码、位宽三等分和扫描绑定姿势猜测路径已删除。
 
 ANIM 可能嵌套在顶层资源内部，因此动画读取使用经过多个字段约束的资源头哨兵扫描，不只遍历 PAK 顶层 login table。
 

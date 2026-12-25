@@ -1,7 +1,7 @@
 #fmt_nd_pak.py - Naughty Dog ".pak" plugin for Rich Whitehouse's Noesis
 #Author: alphaZomega 
 #Special Thanks: icemesh 
-Version = 'v1.53 + Inge 2026-12-24b'
+Version = 'v1.53 + Inge 2026-12-25a'
 
 
 #Options: These are global options that change or enable/disable certain features
@@ -264,6 +264,61 @@ def getDXTFormat(fmtName):
 	return decFmt, encFmt, bpp
 	
 	
+# The PC releases keep textures the way Direct3D 12 uploads them: every row of a
+# mip level is padded to 256 bytes, every level starts on a 512-byte boundary.
+TextureRowAlignment = 256
+TextureLevelAlignment = 512
+
+def alignUp(value, alignment):
+	return (value + alignment - 1) // alignment * alignment
+
+def textureBlockLayout(fmtName):
+	"""Side in pixels and size in bytes of the smallest unit of a DXGI format."""
+	if fmtName.startswith("Bc"):
+		return 4, (8 if fmtName[2:3] in ("1", "4") else 16)
+	return 1, sum(int(bits) for bits in re.findall(r"[A-Z](\d+)", fmtName.split("_")[0])) // 8
+
+def textureLevels(width, height, mipCount, fmtName):
+	"""Bytes in a row and number of rows of each mip level, without padding."""
+	side, blockBytes = textureBlockLayout(fmtName)
+	return [(alignUp(max(width >> mip, 1), side) // side * blockBytes,
+		alignUp(max(height >> mip, 1), side) // side) for mip in range(mipCount)]
+
+def linearTextureSize(levels):
+	size = 0
+	for rowBytes, rows in levels:
+		size = alignUp(size + alignUp(rowBytes, TextureRowAlignment) * rows, TextureLevelAlignment)
+	return size
+
+def linearLayoutEvidence(size, width, height, mipCount, arraySize, fmtName):
+	"""1 if only linear PC data has this size, -1 if it does not have it, and 0
+	if tiled PS4 data, made of tiles of 8 by 8 blocks, has the same size."""
+	blockBytes = textureBlockLayout(fmtName)[1]
+	if not blockBytes:
+		return 0
+	levels = textureLevels(width, height, mipCount, fmtName)
+	linear = linearTextureSize(levels) * arraySize
+	tiled = sum(alignUp(rowBytes, 8 * blockBytes) * alignUp(rows, 8) for rowBytes, rows in levels) * arraySize
+	if size != linear:
+		return -1
+	return 1 if linear != tiled else 0
+
+def packTextureRows(data, width, height, mipCount, arraySize, fmtName):
+	"""Take the row padding out of the top mip level.
+
+	Noesis expects packed rows, and reads the padding of a narrow texture as
+	black stripes. Whether there is any padding follows from the size of the
+	whole texture: data that is not laid out this way comes back unchanged."""
+	levels = textureLevels(width, height, mipCount, fmtName)
+	size = linearTextureSize(levels)
+	if not size or len(data) != size * arraySize:
+		return data
+	rowBytes, rows = levels[0]
+	pitch = alignUp(rowBytes, TextureRowAlignment)
+	if pitch == rowBytes:
+		return data
+	return b"".join(data[row * pitch:row * pitch + rowBytes] for row in range(rows))
+
 def recombineNoesisMeshes(mdl):
 	
 	meshesBySourceName = {}
@@ -988,6 +1043,7 @@ class PakFile:
 		self.geometryVersion = None
 		self.submeshStride = 176
 		self.submeshExtra = 0
+		self.tiledTextures = None
 		if args.get("doRead"):
 			self.readPak()
 		
@@ -1245,6 +1301,20 @@ class PakFile:
 		else:
 			print("Texture not found:", filepath)
 	
+	def hasTiledTextures(self):
+		"""Tell a PS4 pak of Part II, whose textures are tiled, from a PC one.
+
+		No header field is known to say it, but the recorded sizes do. A few
+		shapes take the same room either way, so all textures have a vote."""
+		if self.tiledTextures is None:
+			evidence = 0
+			for entry in self.vrams.values():
+				size, imgFormat, field_2C, mipCount, width, height = [
+					readUIntAt(self.bs, entry[0] + field) for field in (48, 72, 76, 80, 84, 88)]
+				evidence += linearLayoutEvidence(size, width, height, mipCount, field_2C >> 24, dxFormat.get(imgFormat) or "")
+			self.tiledTextures = evidence <= 0
+		return self.tiledTextures
+
 	def loadVRAM(self, vramOffset=0, exTexName=""):
 		
 		if dialogOptions.doConvertTex and exTexName.find("NoesisBrown") != -1: 
@@ -1313,6 +1383,8 @@ class PakFile:
 			height = readUIntAt(vramStream, 88)
 			vramSize = readUIntAt(vramStream, 48)
 			imgFormat = readUIntAt(vramStream, 72)
+			field_2C = readUIntAt(vramStream, 76)
+			m_mipCount = readUIntAt(vramStream, 80)
 			# dynamically compute rawDataStart from the dict pak header (last page offset + size)
 			# and persist to NDRawDataStarts.json so it is never hardcoded
 			if fileName not in gdRawDataStarts[gameName].get(worldName, {}):
@@ -1346,8 +1418,10 @@ class PakFile:
 		fmtName = dxFormat.get(imgFormat) or ""
 		bpp = 4 if (fmtName.count("Bc1") or fmtName.count("Bc4")) else 8
 		
-		if dialogOptions.isTLOU2:
+		if dialogOptions.isTLOU2 and self.hasTiledTextures():
 			imageData = rapi.callExtensionMethod("untile_1dthin", imageData, width, height, bpp, 1)
+		else:
+			imageData = packTextureRows(imageData, width, height, m_mipCount, field_2C >> 24, fmtName)
 		
 		decodeFmt, encodeFmt, bpp = getDXTFormat(fmtName)
 		

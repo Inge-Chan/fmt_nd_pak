@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from support import noesis_stub as harness
+from support.skeleton_reader import read_skeleton
 import inc_nd_anim as animation
 
 
@@ -154,7 +155,6 @@ class CodecTests(unittest.TestCase):
 
     def test_pca_applies_left_and_right_references_in_order(self):
         clip, segment = fixture_clip()
-        segment.kcWidths = [0]
         component = math.sqrt(0.5)
         references = ((component, 0.0, 0.0, component),
                       (0.0, component, 0.0, component))
@@ -173,8 +173,8 @@ class CodecTests(unittest.TestCase):
         clip._reader = ByteReader(struct.pack('>7f', 4.0, 2.0, 1.0,
                                              1.0, 0.0, 0.0, 0.0))
         segment.bytesPerFrame = 28
-        segment.kcWidths = [96, 128]
-        segment.decodeOperations = [('translation', [(0, 0)]),
+        segment.decodeOperations = [('load', [(0, 0, 96), (1, 96, 128)]),
+                                    ('translation', [(0, 0)]),
                                     ('rotation', [(1, 0)])]
         positions, rotations = animation.decodeSegmentFrames(clip._reader, clip, segment)
         self.assertEqual(positions[0][0][1], (1.0, 2.0, 4.0))
@@ -182,7 +182,6 @@ class CodecTests(unittest.TestCase):
 
     def test_range_prediction_resets_between_blocks(self):
         clip, segment = fixture_clip()
-        segment.kcWidths = [0, 0]
         segment.decodeOperations = [
             ('range', [(0, 0, ((10.0, 20.0, 30.0), (0.0, 0.0, 0.0)))]),
             ('range', [(1, 1 << 6, ((1.0, 2.0, 3.0), (0.0, 0.0, 0.0)))]),
@@ -190,6 +189,78 @@ class CodecTests(unittest.TestCase):
         ]
         positions, rotations = animation.decodeSegmentFrames(clip._reader, clip, segment)
         self.assertEqual(positions[0][0][1], (1.0, 2.0, 3.0))
+
+    def test_second_copy_reloads_the_same_slots(self):
+        """Facial layout: translations first, then the slots are filled again
+        from further into the frame and hold rotations."""
+        data = bytearray(1024)
+        struct.pack_into('<4I', data, 0x30, 128, 2 << 16, 768, 40)
+        # (opcode, operand count), operands: count, unused, table, KeyCache, frame offset, frame size
+        commands = (0x060B, 0x8000 | 2, 0, 96, 0, 0, 40, 0x040F, 2, 0, 104, 0,
+                    0x060B, 0x8000 | 1, 0, 112, 0, 24, 40, 0x0410, 1, 0, 120, 0, 0)
+        struct.pack_into('<%dH' % len(commands), data, 128, *commands)
+        struct.pack_into('<2B', data, 128 + 96, 96, 96)
+        struct.pack_into('<2H', data, 128 + 104, 32, 48 + 32)
+        struct.pack_into('<B', data, 128 + 112, 128)
+        struct.pack_into('<H', data, 128 + 120, 48 + 16)
+        for frame in range(2):
+            struct.pack_into('>10f', data, 768 + 40 * frame, 3.0, 2.0, frame + 1.0, 6.0, 5.0, frame + 4.0,
+                             0.0, 0.0, 1.0, 0.0)
+        package = types.SimpleNamespace(bs=harness.FakeBitStream(bytes(data)))
+        reader = animation.NDAnimReader(package)
+        clip, unused = fixture_clip()
+        clip.numSlots, clip.numFrames = 1, 2
+        segment = reader.readSegments(clip, 0)[0]
+        self.assertFalse(segment.unsupportedOpcodes)
+        self.assertEqual([name for name, entries in segment.decodeOperations],
+                         ['load', 'translation', 'load', 'rotation'])
+        positions, rotations = animation.decodeSegmentFrames(reader, clip, segment)
+        self.assertEqual(positions, {0: [(0, (1.0, 2.0, 3.0)), (1, (2.0, 2.0, 3.0))],
+                                     1: [(0, (4.0, 5.0, 6.0)), (1, (5.0, 5.0, 6.0))]})
+        self.assertEqual(rotations, {1: [(0, (0.0, 1.0, 0.0, 0.0)), (1, (0.0, 1.0, 0.0, 0.0))]})
+
+    def test_second_copy_also_moves_the_compressed_window(self):
+        clip, segment = fixture_clip()
+        clip._reader = ByteReader(bytes((5, 9)))
+        segment.bytesPerFrame = 2
+        eight_bits = [(0, 0x00080008, ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)))]
+        segment.decodeOperations = [('load', [(0, 0, 8)]), ('range', eight_bits), ('translation', [(0, 0)]),
+                                    ('load', [(0, 8, 8)]), ('range', eight_bits), ('translation', [(0, 1)])]
+        positions, rotations = animation.decodeSegmentFrames(clip._reader, clip, segment)
+        self.assertEqual(positions, {0: [(0, (5.0, 0.0, 0.0))], 1: [(0, (9.0, 0.0, 0.0))]})
+
+    def test_values_from_before_a_copy_are_not_reused(self):
+        clip, segment = fixture_clip()
+        still = ((1.0, 2.0, 3.0), (0.0, 0.0, 0.0))
+        segment.decodeOperations = [('load', [(0, 0, 0)]), ('range', [(0, 0, still)]), ('translation', [(0, 0)]),
+                                    ('load', [(0, 0, 0)]), ('translation', [(0, 0)])]
+        with self.assertRaisesRegex(ValueError, 'no valid translation'):
+            animation.decodeSegmentFrames(clip._reader, clip, segment)
+
+    def test_group_that_never_moves_needs_no_width_table(self):
+        clip, segment = fixture_clip()
+        clip.numFrames = 3
+        segment.decodeOperations = [('range', [(0, 0, ((1.0, 2.0, 3.0), (0.0, 0.0, 0.0)))]), ('translation', [(0, 0)])]
+        positions, rotations = animation.decodeSegmentFrames(clip._reader, clip, segment)
+        self.assertEqual(positions[0], [(frame, (1.0, 2.0, 3.0)) for frame in range(3)])
+        moving = 0x070F0807
+        segment.decodeOperations = [('range', [(0, moving, ((1.0, 2.0, 3.0), (0.1, 0.1, 0.1)))]), ('translation', [(0, 0)])]
+        with self.assertRaisesRegex(ValueError, 'has no width'):
+            animation.decodeSegmentFrames(clip._reader, clip, segment)
+
+    def test_copy_beyond_the_frame_is_rejected(self):
+        clip, segment = fixture_clip()
+        segment.bytesPerFrame = 4
+        segment.decodeOperations = [('load', [(0, 0, 32), (1, 32, 1)])]
+        with self.assertRaisesRegex(ValueError, 'exceed the frame stride'):
+            animation.decodeSegmentFrames(clip._reader, clip, segment)
+
+    def test_rotating_a_vector_by_a_quaternion(self):
+        half = math.sqrt(0.5)
+        for quaternion, expected in (((0.0, 0.0, 0.0, 1.0), (1.0, 2.0, 3.0)), ((0.0, 0.0, half, half), (-2.0, 1.0, 3.0)),
+                                     ((half, 0.0, 0.0, half), (1.0, -3.0, 2.0)), ((0.0, 1.0, 0.0, 0.0), (-1.0, 2.0, -3.0))):
+            for value, wanted in zip(animation.quatRotate(quaternion, (1.0, 2.0, 3.0)), expected):
+                self.assertAlmostEqual(value, wanted)
 
 
 class ExportTests(unittest.TestCase):
@@ -287,6 +358,21 @@ class ExportTests(unittest.TestCase):
         result = self.build([clip], allowAdditive=True, bindPose=bind_pose)
         self.assertEqual(result[0].kfBones[0].translationKeys[0].value, (1.0, 2.0, 3.0))
 
+    def test_additive_offsets_follow_the_bind_rotation(self):
+        """The offset is written in the joint's frame, which the bind pose
+        turns a quarter around Z here."""
+        half = math.sqrt(0.5)
+        clip, segment = fixture_clip('emotional-pose')
+        clip.flags = animation.ANIM_FLAG_ADDITIVE
+        segment.constPositions = [(0, (0.5, 0.0, 0.25))]
+        segment.constRots = [(0, (half, 0.0, 0.0, half))]
+        bone = self.build([clip], allowAdditive=True, scale=100.0,
+                          bindPose=[((1.0, 2.0, 3.0), (0.0, 0.0, half, half))])[0].kfBones[0]
+        for value, expected in zip(bone.translationKeys[0].value, (100.0, 250.0, 325.0)):
+            self.assertAlmostEqual(value, expected)
+        for value, expected in zip(bone.rotationKeys[0].value, (-0.5, -0.5, -0.5, 0.5)):
+            self.assertAlmostEqual(value, expected)
+
     def test_header_flag_decides_additive_over_the_guess(self):
         # Facial deltas are not near zero, and real poses can be.
         delta, delta_segment = fixture_clip('emotional-pose')
@@ -298,6 +384,14 @@ class ExportTests(unittest.TestCase):
             delta.flags, pose.flags = flags | animation.ANIM_FLAG_ADDITIVE, flags
             self.assertEqual([animation.clipIsAdditive(clip) for clip in (delta, pose)], [True, False], flags)
         self.assertEqual([entry.name for entry in self.build([delta, pose])], ['look--add-set'])
+
+    def test_streamed_clip_is_reported_instead_of_vanishing(self):
+        clip, unused = fixture_clip('stream-facial-uneasy')
+        clip.segments = []
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(animation.buildNoesisAnims([clip], self.bones, [0]), [])
+        self.assertIn('skipped stream-facial-uneasy: streamed', output.getvalue())
 
     def test_clip_filter_and_deduplication(self):
         clip, segment = fixture_clip('wanted')
@@ -330,6 +424,66 @@ class RealSampleTests(unittest.TestCase):
         self.assertTrue(animation.clipIsAdditive(clip))
         clip.flags = None
         self.assertFalse(animation.clipIsAdditive(clip), 'the old guess no longer misses this clip')
+
+    def face(self, pak, skeleton):
+        """Clips of a facial pak as {name: (clip, first poses per joint)}, plus
+        the bind pose in joint order."""
+        root = os.environ['ND_ANIM_TEST_ROOT']
+        reader = animation.NDAnimReader(harness.FakePak(os.path.join(root, pak)))
+        bind = [(xform['pos'], xform['quat']) for xform in read_skeleton(os.path.join(root, skeleton))['xforms']]
+        clips = {}
+        for clip in reader.read():
+            if not clip.segments:
+                continue
+            self.assertFalse(clip.decodeIssues, clip.name)
+            clip.numFrames = min(clip.numFrames, 5)
+            places, turns = {}, {}
+            for segment in clip.segments:
+                positions, rotations = animation.decodeSegmentFrames(reader, clip, segment)
+                places.update(positions)
+                turns.update(rotations)
+                for joint, value in segment.constPositions:
+                    places.setdefault(joint, [(0, value)])
+            clips[clip.name] = (clip, places, turns)
+        return clips, bind
+
+    def test_facial_clips_stay_near_the_bind_pose(self):
+        """Their segments copy frame data twice. A wrong slot or offset would
+        throw face joints far away instead of moving them by millimetres."""
+        clips, bind = self.face('anim-ellie-t1x-facial.pak', 't1x-ellie-skel.pak')
+        full = [entry for entry in clips.values() if not animation.clipIsAdditive(entry[0])]
+        self.assertEqual((len(clips), len(full)), (98, 38))
+        copies = 0
+        for clip, places, turns in full:
+            copies = max(copies, max(sum(name == 'load' for name, entries in segment.decodeOperations)
+                                     for segment in clip.segments))
+            self.assertGreater(len(places), 100, clip.name)
+            for joint, keys in places.items():
+                for frame, value in keys:
+                    self.assertLess(math.dist(value, bind[joint][0]), 0.015, (clip.name, joint))
+            for keys in turns.values():
+                for frame, value in keys:
+                    self.assertAlmostEqual(math.hypot(*value), 1.0, delta=0.001, msg=clip.name)
+        self.assertEqual(copies, 2)
+
+    def test_additive_face_matches_the_performance_of_the_same_mood(self):
+        """Tommy has his tense face both as an offset and as a performance."""
+        clips, bind = self.face('anim-tommy-t1x-facial.pak', 't1x-tommy-skel.pak')
+        clip, offsets, turns = clips['emotional-pose-tense-01']
+        self.assertTrue(animation.clipIsAdditive(clip))
+        wanted = clips['stream-facial-tense-b-chunk-0'][1]
+        joints = [joint for joint in offsets if joint in wanted]
+        self.assertGreater(len(joints), 300)
+
+        def distance(place):
+            return sum(math.dist(place(joint), wanted[joint][0][1]) for joint in joints) / len(joints)
+
+        def composed(joint):
+            place, turn = bind[joint]
+            return [a + b for a, b in zip(place, animation.quatRotate(turn, offsets[joint][0][1]))]
+        self.assertLess(distance(composed), 0.0013)
+        self.assertGreater(distance(lambda joint: bind[joint][0]), 0.003)
+        self.assertGreater(distance(lambda joint: [a + b for a, b in zip(bind[joint][0], offsets[joint][0][1])]), 0.004)
 
     def test_lose_balance_decodes_every_declared_motion_channel(self):
         path = os.path.join(os.environ['ND_ANIM_TEST_ROOT'],

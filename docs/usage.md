@@ -30,7 +30,7 @@ Part II 的 PC 路径先于通用 `pc/main` 分支识别。移动或重命名资
 1. 修改插件或配置后，关闭旧 Noesis 再启动，避免继续使用已加载的 Python 模块。
 2. 打开已有蒙皮的模型 PAK，确认 `Game` 正确，保留 `Load Base`。`Base` 会按模型或动画引用的 SkelID 自动选中；切换 `Game` 后重新选择。
 3. 在文件列表中双击需要的动画包，确认它进入待加载列表，再选择 Load。
-4. 检查日志中的目标 SkelID、过滤数量和实际挂接动作数。动作列表按时长从短到长排列。
+4. 检查日志中的目标 SkelID、过滤数量和实际挂接动作数。动作列表按时长从短到长排列。被跳过的动作会写明原因：`additive` 是增量动作，需要 `-animadditive`；`streamed` 是流式动作，包内只有 `-chunk-0` 和 `-chunk-last` 两小段。
 5. 播放、拖动时间轴或切换动作，检查网格是否真正随多根骨骼变形。
 
 GUI 会一次构建动画包中所有匹配当前骨架的动作，期间窗口没有响应。每一帧都要计算全部辅助骨，157 条、2860 帧的检视包约需一分钟，几万帧的大包可能要十几分钟。只看一条动作时，用下文的命令行加 `-animclip` 更快。
@@ -67,6 +67,7 @@ $log = Join-Path (Get-Location).Path "artifacts\inspect_$run.log"
 
 - `ellie-inspect-paper-ground-exit-2`：压缩/PCA 路径样本。
 - `ellie-inspect-comic-ground-turn-back`：手腕、上臂和肩带检查样本。
+- `facial-flinch-long-01`：脸部样本，同时把 `-animfile` 换成 `anim-ellie-t1x-facial.pak`。
 
 这是导出操作，不是完整正确性验收。检查日志中是否实际挂接所选动作，再检查新生成的文件。
 
@@ -118,6 +119,7 @@ $log = Join-Path (Get-Location).Path "artifacts\stumble_$run.log"
 - `NDTextureHashes.json` 与 `NDRawDataStarts.json` 保存在当前 Noesis 的 `plugins/python/`，是本地生成缓存，不随仓库发布。它们记录哈希、字典位置和数据偏移，不包含贴图像素。
 - P1/P2 扫描资源根下各分区的 `texturedict3`；U4/TLL 使用 `texturedict2`。
 - 索引只读取字典包的元数据，不把几十 GB 的纹理像素载入内存；实际使用某张贴图时才读取对应的像素数据。
+- P2 的 PC 版与 PS4 版贴图布局不同，插件按包内贴图的字节数自动区分，不需要设置。
 - 更换游戏数据版本后，应在一次导入/转换中加 `-ndrebuildtextures` 强制更新该游戏索引，不假设旧偏移仍然有效，也不需要复制其他人的缓存。
 
 `Load All Textures` 是额外加载其他贴图通道，并不是高清开关。没有可用的外部字典或索引时，只能使用模型包内的贴图；包内贴图不一定都是低清，应按日志中的实际 `WxH` 判断，不能把每次本地读取都认定为错误。
@@ -138,7 +140,7 @@ $log = Join-Path (Get-Location).Path "artifacts\stumble_$run.log"
 | `-animfile <pak>` | 从另一个包加载动画 |
 | `-animclip <name>` | 精确动作名过滤，大小写不敏感 |
 | `-modelparts <...>` | 分号路径列表，或 `@清单.json` |
-| `-animadditive` | 实验性绑定姿势参考叠加，默认关闭 |
+| `-animadditive` | 把增量动作（如表情、呼吸）叠加在绑定姿势上预览，默认关闭 |
 | `-ndcompathelpers` | 用近似约束代替骨架自带的关节程序：加载更快，肩、肘、膝和手指的修正骨停在绑定姿势 |
 | `-ndlegacyhelpers` | 旧辅助骨行为对照，不用于声称新修复正确 |
 | `-lods` | 包含更多 LOD，亦影响旧 PAK 注入路径 |
