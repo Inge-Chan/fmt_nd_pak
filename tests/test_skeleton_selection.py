@@ -10,7 +10,7 @@ import unittest
 from collections import namedtuple
 from pathlib import Path
 
-from support import ROOT
+from support import PLUGIN
 import inc_nd_skeleton as skeleton
 
 
@@ -56,7 +56,7 @@ class SkeletonIdTests(unittest.TestCase):
 
 
 def plugin_nodes(*names):
-    source = ROOT / 'fmt_nd_pak.py'
+    source = PLUGIN / 'fmt_nd_pak.py'
     tree = ast.parse(source.read_text(encoding='utf-8'))
     nodes = [node for node in tree.body if getattr(node, 'name', None) in names]
     assert len(nodes) == len(names), names
@@ -230,7 +230,7 @@ class DialogTests(SelectionFixture):
 
 class LayoutTests(unittest.TestCase):
     def test_a_skeleton_from_another_game_does_not_change_the_pak_layout(self):
-        source = ROOT / 'fmt_nd_pak.py'
+        source = PLUGIN / 'fmt_nd_pak.py'
         package = next(node for node in ast.parse(source.read_text(encoding='utf-8')).body
                        if isinstance(node, ast.ClassDef) and node.name == 'PakFile')
         method = next(node for node in package.body if getattr(node, 'name', None) == 'loadBaseSkeleton')

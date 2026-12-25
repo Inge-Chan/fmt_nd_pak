@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import ROOT
+from support import PLUGIN
 
 
 class TextureIndexTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class TextureIndexTests(unittest.TestCase):
         self.cache = self.plugins / "python/NDTextureHashes.json"
         self.saved_offsets = []
         self.metadata_lengths = []
-        source = ROOT / "fmt_nd_pak.py"
+        source = PLUGIN / "fmt_nd_pak.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))
         package = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PakFile")
         functions = [node for node in package.body if isinstance(node, ast.FunctionDef)

@@ -95,9 +95,9 @@ ANIM 可能嵌套在顶层资源内部，因此动画读取使用经过多个字
 
 ## 本地宿主驱动
 
-`tools/noesis_runtime.py` 管理固定发行文件与项目插件这两种不同的哈希边界：发行文件匹配 `runtime.lock.json`，插件匹配当前工作区源码。本机配置、缓存、部署记录与备份留在忽略目录。
+插件源码直接放在 `runtime/noesis/plugins/python/`，与 Noesis 自带的脚本同目录，只有这一份。`tools/noesis_runtime.py` 用文件名区分两者：Noesis 的发行文件必须匹配 `runtime.lock.json`，本项目的插件文件由 Git 管理版本，本机配置与缓存留在忽略规则里。
 
-`tools/setup_runtime.py` 负责受控安装和部署，`tools/export_animation.py` 启动新 Noesis 子进程，保存声明输入/工具版本及实际导出结果。工具运行在系统 Python，不属于内嵌 Python 3.2 的插件代码。
+`tools/check_runtime.py` 核对这些文件，`tools/export_animation.py` 启动新 Noesis 子进程，保存声明输入/工具版本及实际导出结果。工具运行在系统 Python，不属于内嵌 Python 3.2 的插件代码。
 
 该层在 `structure_passed` 之外，把每条动作的首末采样与 take 范围和插件日志中的源帧数、帧率对照，写入 `timing_validation`；姿态仍标记为 `not_checked`。操作说明见 [运行时文档](runtime.md)。
 

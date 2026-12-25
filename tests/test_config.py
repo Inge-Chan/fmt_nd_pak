@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import ROOT
+from support import PLUGIN
 import inc_nd_config as config
 
 
@@ -45,7 +45,7 @@ class ConfigurationTests(unittest.TestCase):
                     config.load_config(str(self.directory), {})
 
     def test_example_configuration_is_valid(self):
-        example = (ROOT / "NDConfig.example.json").read_text(encoding="utf-8")
+        example = (PLUGIN / "NDConfig.example.json").read_text(encoding="utf-8")
         (self.directory / "NDConfig.json").write_text(example, encoding="utf-8")
         self.assertEqual(config.load_config(str(self.directory), {})["defaultGame"], "TLOUP1")
 

@@ -85,10 +85,10 @@ python -B -m unittest discover -s tests -v
 | `test_fbx_timing.py` | 6 | 合成 FBX 的逐 take 时间读取与源时序核对 |
 | `test_texture_index.py` | 17 | 不依赖宿主的合成字典索引接线检查 |
 | `test_texture_layout.py` | 10 | 按格式合成的贴图：字节数、去补齐、平台判断与加载时的取舍 |
-| `test_noesis_runtime.py` | 18 | 合成发行文件、指纹、部署、备份、路径边界和受管字节码清理；随仓库保存的 Noesis 与锁文件一致 |
+| `test_noesis_runtime.py` | 10 | 随仓库保存的 Noesis 与锁文件一致、忽略规则；用替身检查指纹、多余或缺失的文件、路径边界和字节码清理 |
 | `test_noesis_export.py` | 14 | 输出保护、日志/数量/时序检查、失败记录、进程超时和导出驱动接线 |
 
-当前共 202 项，其中 25 项需要本地真实资源。早期 74、102、115、156、180、200 项的记录保留为历史批次；最近一次运行见 [证据 E19](evidence.md)。
+当前共 194 项，其中 25 项需要本地真实资源。早期 74、102、115、156、180、200 项的记录保留为历史批次；最近一次运行见 [证据 E19](evidence.md)。
 
 `test_joint_program.py` 的程序由 `tests/support/rig_fixture.py` 按格式现场生成，不含游戏数据。
 
@@ -101,7 +101,7 @@ python -B -m unittest discover -s tests -v
 ## 固定宿主的真实验证
 
 ```powershell
-python -B tools/setup_runtime.py --check
+python -B tools/check_runtime.py
 python -B tools/export_animation.py --help
 ```
 

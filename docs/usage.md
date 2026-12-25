@@ -1,10 +1,10 @@
 # 使用与复现
 
-日常开发可先使用 [固定运行时与导出工具](runtime.md)：自动校验、部署当前插件，拒绝覆盖旧产物并生成运行记录。本页保留 GUI、插件选项和手动 Noesis 命令，方便独立使用。
+日常开发可先使用 [导出工具](runtime.md)：启动仓库自带的 Noesis，拒绝覆盖旧产物并生成运行记录。本页保留 GUI、插件选项和手动 Noesis 命令，方便独立使用。
 
 ## 配置与路径
 
-安装步骤见 [README](../README.md)。`NDConfig.json` 放在已安装插件旁边，而不是必须放在本仓库中。
+准备步骤见 [README](../README.md)。`NDConfig.json` 与插件放在同一个目录，仓库自带的 Noesis 是 `runtime/noesis/plugins/python/`。
 
 | 设置 | 含义 |
 |---|---|
@@ -45,10 +45,10 @@ GUI 会一次构建动画包中所有匹配当前骨架的动作，期间窗口�
 
 ## 命令行：t1x 固定样本
 
-以下从仓库根执行。Noesis 路径与资源路径均是示例，输出放入已忽略的 `artifacts/`。每次使用新的输出名，避免误看旧文件。
+以下从仓库根执行，资源路径是示例，输出放入已忽略的 `artifacts/`。每次使用新的输出名，避免误看旧文件。
 
 ```powershell
-$Noesis = 'C:\Tools\Noesis\Noesis64.exe'
+$Noesis = Join-Path (Get-Location).Path 'runtime\noesis\Noesis64.exe'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:ND_TLOUP1_ROOT = 'D:\Games\TLOUP1\build\pc\main'
 $data = Join-Path $env:ND_TLOUP1_ROOT 'sp-common\actor97'

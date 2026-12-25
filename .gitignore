@@ -36,14 +36,12 @@ research/
 *.dll
 *.zip
 
-# The pinned Noesis files are part of the repository. Deployed copies of the
-# plugin, local settings and caches are not. Keep these rules last: they
-# bring back binaries that the rules above leave out.
-runtime/*
-!runtime/noesis/
+# The pinned Noesis files and the plugin among them are part of the repository.
+# Keep these rules last: they bring back binaries that the rules above leave
+# out, but not local settings, caches and bytecode.
 !runtime/noesis/**
 runtime/noesis/**/__pycache__/
 runtime/noesis/**/*.py[cod]
-runtime/noesis/plugins/python/fmt_nd_pak.py
-runtime/noesis/plugins/python/inc_nd_*.py
-runtime/noesis/plugins/python/ND*.json
+runtime/noesis/plugins/python/NDConfig.json
+runtime/noesis/plugins/python/NDTextureHashes.json
+runtime/noesis/plugins/python/NDRawDataStarts.json

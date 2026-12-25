@@ -1,13 +1,11 @@
-"""Pinned local Noesis distribution and managed plugin deployment."""
+"""The pinned Noesis distribution and the plugin that sits in it."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
-import tempfile
 from datetime import datetime, timezone
 import uuid
 
@@ -19,9 +17,11 @@ ROOT_FILES = (
     "noesiskinect.dll", "ReadMe.txt", "pluginsource.zip",
 )
 DISTRIBUTION_DIRECTORIES = ("noex64", "plugins", "optionalplugins", "scenes")
-MANAGED_FILES = (
-    "fmt_nd_pak.py", "inc_nd_anim.py", "inc_nd_skeleton.py",
-    "inc_nd_rig.py", "inc_nd_modelparts.py", "inc_nd_config.py", "NDPartPresets.json",
+PLUGIN_DIRECTORY = "plugins/python"
+# This project's own files among those of Noesis, and what each computer adds.
+PLUGIN_FILES = (
+    "fmt_nd_pak.py", "inc_nd_anim.py", "inc_nd_skeleton.py", "inc_nd_rig.py",
+    "inc_nd_modelparts.py", "inc_nd_config.py", "NDPartPresets.json", "NDConfig.example.json",
 )
 LOCAL_PLUGIN_FILES = ("NDConfig.json", "NDTextureHashes.json", "NDRawDataStarts.json")
 CRITICAL_FILES = (
@@ -32,7 +32,7 @@ CRITICAL_FILES = (
 )
 
 
-class RuntimeSetupError(Exception):
+class RuntimeCheckError(Exception):
     pass
 
 
@@ -57,11 +57,11 @@ def file_record(path):
 def reject_link(path):
     path = Path(path)
     if path.is_symlink():
-        raise RuntimeSetupError("symlinks are not allowed here: " + str(path))
+        raise RuntimeCheckError("symlinks are not allowed here: " + str(path))
     if path.exists():
         attributes = getattr(path.lstat(), "st_file_attributes", 0)
         if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024):
-            raise RuntimeSetupError("reparse points are not allowed here: " + str(path))
+            raise RuntimeCheckError("reparse points are not allowed here: " + str(path))
 
 
 def checked_child(root, relative):
@@ -69,7 +69,7 @@ def checked_child(root, relative):
     reject_link(root)
     parts = Path(relative).parts
     if not parts or Path(relative).is_absolute() or ".." in parts:
-        raise RuntimeSetupError("unsafe workspace-relative path: " + str(relative))
+        raise RuntimeCheckError("unsafe workspace-relative path: " + str(relative))
     current = root
     for part in parts:
         current = current / part
@@ -78,7 +78,7 @@ def checked_child(root, relative):
     try:
         resolved.relative_to(root.resolve())
     except ValueError:
-        raise RuntimeSetupError("path escapes its workspace: " + str(current))
+        raise RuntimeCheckError("path escapes its workspace: " + str(current))
     return resolved
 
 
@@ -86,22 +86,26 @@ def runtime_directory(root):
     return checked_child(root, "runtime/noesis")
 
 
+def plugin_directory(root):
+    return checked_child(runtime_directory(root), PLUGIN_DIRECTORY)
+
+
 def distribution_inventory(directory):
     directory = Path(directory).absolute()
     reject_link(directory)
     if not directory.is_dir():
-        raise RuntimeSetupError("Noesis directory does not exist: " + str(directory))
+        raise RuntimeCheckError("Noesis directory does not exist: " + str(directory))
     inventory = {}
     for relative in ROOT_FILES:
         path = checked_child(directory, relative)
         if not path.is_file():
-            raise RuntimeSetupError("required runtime file is missing: " + relative)
+            raise RuntimeCheckError("required runtime file is missing: " + relative)
         inventory[relative] = file_record(path)
-    excluded = {"plugins/python/" + name for name in MANAGED_FILES + LOCAL_PLUGIN_FILES}
+    excluded = {PLUGIN_DIRECTORY + "/" + name for name in PLUGIN_FILES + LOCAL_PLUGIN_FILES}
     for relative in DISTRIBUTION_DIRECTORIES:
         base = checked_child(directory, relative)
         if not base.is_dir():
-            raise RuntimeSetupError("required runtime directory is missing: " + relative)
+            raise RuntimeCheckError("required runtime directory is missing: " + relative)
         for current, directories, filenames in os.walk(str(base), followlinks=False):
             for name in directories:
                 reject_link(Path(current) / name)
@@ -113,7 +117,7 @@ def distribution_inventory(directory):
                 if key in excluded or path.suffix.lower() in (".pyc", ".pyo"):
                     continue
                 if not path.is_file():
-                    raise RuntimeSetupError("unexpected non-file in runtime: " + str(path))
+                    raise RuntimeCheckError("unexpected non-file in runtime: " + str(path))
                 inventory[key] = file_record(path)
     return inventory
 
@@ -134,22 +138,22 @@ def load_lock(root):
     with path.open("r", encoding="utf-8") as source:
         lock = json.load(source)
     if not isinstance(lock, dict) or lock.get("schema") != 1:
-        raise RuntimeSetupError("unsupported runtime.lock.json schema")
+        raise RuntimeCheckError("unsupported runtime.lock.json schema")
     if lock.get("inventory_policy") != INVENTORY_POLICY or lock.get("entrypoint") != "Noesis64.exe":
-        raise RuntimeSetupError("unsupported runtime inventory policy or entrypoint")
+        raise RuntimeCheckError("unsupported runtime inventory policy or entrypoint")
     if not isinstance(lock.get("version"), str):
-        raise RuntimeSetupError("runtime version must be a string")
+        raise RuntimeCheckError("runtime version must be a string")
     summary = lock.get("distribution", {})
     if not isinstance(summary, dict) or not isinstance(summary.get("sha256"), str) \
             or not re.fullmatch("[0-9a-f]{64}", summary["sha256"]):
-        raise RuntimeSetupError("runtime distribution fingerprint is missing or invalid")
+        raise RuntimeCheckError("runtime distribution fingerprint is missing or invalid")
     critical = lock.get("critical_files", {})
     if not isinstance(critical, dict) or set(critical) != set(CRITICAL_FILES):
-        raise RuntimeSetupError("runtime lock must contain every critical file")
+        raise RuntimeCheckError("runtime lock must contain every critical file")
     for values in critical.values():
         if not isinstance(values, dict) or not isinstance(values.get("sha256"), str) \
                 or not re.fullmatch("[0-9a-f]{64}", values["sha256"]):
-            raise RuntimeSetupError("invalid critical runtime file fingerprint")
+            raise RuntimeCheckError("invalid critical runtime file fingerprint")
     return lock
 
 
@@ -157,12 +161,12 @@ def verify_distribution(directory, lock):
     inventory = distribution_inventory(directory)
     for relative in CRITICAL_FILES:
         if inventory.get(relative) != lock["critical_files"][relative]:
-            raise RuntimeSetupError("pinned runtime file differs: " + relative)
+            raise RuntimeCheckError("pinned runtime file differs: " + relative)
     if inventory_summary(inventory) != lock["distribution"]:
-        raise RuntimeSetupError("runtime inventory differs from the lock; no files were adopted")
+        raise RuntimeCheckError("the Noesis files differ from runtime.lock.json")
     first_line = (Path(directory) / "ReadMe.txt").read_text(encoding="utf-8", errors="replace").splitlines()[0]
     if first_line != "This is Noesis version " + lock["version"] + ".":
-        raise RuntimeSetupError("Noesis version does not match its pinned ReadMe")
+        raise RuntimeCheckError("Noesis version does not match its pinned ReadMe")
     return inventory
 
 
@@ -173,7 +177,7 @@ def verify_runtime(root, lock=None):
     allowed = set(ROOT_FILES + DISTRIBUTION_DIRECTORIES)
     unexpected = sorted(path.name for path in directory.iterdir() if path.name not in allowed)
     if unexpected:
-        raise RuntimeSetupError("unexpected files at runtime root: " + ", ".join(unexpected))
+        raise RuntimeCheckError("unexpected files at runtime root: " + ", ".join(unexpected))
     return inventory
 
 
@@ -191,172 +195,45 @@ def write_json_atomic(path, value):
             temporary.unlink()
 
 
-def remove_staging(staging, parent):
-    parent = Path(parent).resolve()
-    staging = Path(staging).absolute()
-    if staging.parent.resolve() != parent or not staging.name.startswith(".setup-"):
-        raise RuntimeSetupError("refusing to remove an unexpected staging directory")
-    staging = checked_child(parent, staging.name)
-    if staging.exists():
-        shutil.rmtree(str(staging))
+def plugin_records(root):
+    records = {}
+    for name in PLUGIN_FILES:
+        path = checked_child(plugin_directory(root), name)
+        if not path.is_file():
+            raise RuntimeCheckError("plugin file is missing: " + name)
+        records[name] = file_record(path)
+    return records
 
 
-def install_runtime(root, source, lock):
-    destination = runtime_directory(root)
-    inventory = verify_distribution(source, lock)
-    if destination.exists():
-        verify_runtime(root, lock)
-        return False
-    parent = checked_child(root, "runtime")
-    parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".setup-", dir=str(parent)))
-    try:
-        for directory in DISTRIBUTION_DIRECTORIES:
-            checked_child(staging, directory).mkdir(parents=True, exist_ok=True)
-        for relative in inventory:
-            target = checked_child(staging, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(checked_child(source, relative)), str(target))
-        verify_distribution(staging, lock)
-        staging = checked_child(parent, staging.name)
-        destination = checked_child(parent, "noesis")
-        if destination.exists():
-            raise RuntimeSetupError("runtime appeared during setup; refusing to overwrite it")
-        staging.rename(destination)
-    finally:
-        remove_staging(staging, parent)
-    return True
-
-
-def managed_payloads(root):
-    payloads = {}
-    for name in MANAGED_FILES:
-        source = checked_child(root, name)
-        if not source.is_file():
-            raise RuntimeSetupError("project plugin file is missing: " + name)
-        payloads["plugins/python/" + name] = source.read_bytes()
-    config = checked_child(root, "NDConfig.json")
-    if config.is_file():
-        payloads["plugins/python/NDConfig.json"] = config.read_bytes()
-    return payloads
-
-
-def payload_records(payloads):
-    return {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            for name, data in payloads.items()}
-
-
-def read_state(root):
-    path = checked_child(root, "runtime/state.json")
-    if not path.exists():
-        return {}
-    with path.open("r", encoding="utf-8") as source:
-        state = json.load(source)
-    if not isinstance(state, dict) or state.get("schema") != 1 or not isinstance(state.get("managed_files"), dict):
-        raise RuntimeSetupError("invalid local runtime/state.json")
-    return state
-
-
-def check_deployment(root):
-    directory = runtime_directory(root)
-    expected = payload_records(managed_payloads(root))
-    for relative, values in expected.items():
-        path = checked_child(directory, relative)
-        if not path.is_file() or file_record(path) != values:
-            raise RuntimeSetupError("plugin deployment is missing or stale: " + relative)
-    return expected
-
-
-def clear_managed_bytecode(root):
-    directory = runtime_directory(root)
-    python = checked_child(directory, "plugins/python")
-    cache = checked_child(directory, "plugins/python/__pycache__")
-    stems = tuple(Path(name).stem for name in MANAGED_FILES if name.endswith(".py"))
+def clear_plugin_bytecode(root):
+    """Remove compiled copies of the plugin, so that a run always reads the source."""
+    directory = plugin_directory(root)
+    stems = tuple(Path(name).stem for name in PLUGIN_FILES if name.endswith(".py"))
     removed = []
-    for folder in (python, cache):
+    for folder in (directory, checked_child(directory, "__pycache__")):
         if not folder.is_dir():
             continue
-        for candidate in folder.iterdir():
+        for candidate in sorted(folder.iterdir()):
             name = candidate.name.lower()
             if candidate.suffix.lower() not in (".pyc", ".pyo"):
                 continue
-            if not any(name == stem + candidate.suffix.lower() or name.startswith(stem + ".")
-                       for stem in stems):
+            if not any(name.startswith(stem + ".") for stem in stems):
                 continue
             path = checked_child(directory, candidate.relative_to(directory))
             if not path.is_file():
-                raise RuntimeSetupError("managed bytecode cache is not a regular file: " + str(path))
+                raise RuntimeCheckError("bytecode cache is not a regular file: " + str(path))
             path.unlink()
             removed.append(path.relative_to(directory).as_posix())
     return removed
 
 
-def deploy_plugins(root, lock, force=False):
-    directory = runtime_directory(root)
-    payloads = managed_payloads(root)
-    expected = payload_records(payloads)
-    previous = read_state(root).get("managed_files", {})
-    changes = []
-    conflicts = []
-    for relative, values in expected.items():
-        target = checked_child(directory, relative)
-        if target.exists() and not target.is_file():
-            raise RuntimeSetupError("managed plugin destination is not a file: " + relative)
-        actual = file_record(target) if target.exists() else None
-        if actual == values:
-            continue
-        changes.append(relative)
-        if actual is not None and actual != previous.get(relative):
-            conflicts.append(relative)
-    if conflicts and not force:
-        raise RuntimeSetupError("local plugin edits would be overwritten; copy them back to the project or "
-                                "use --force to back them up: " + ", ".join(conflicts))
-    backup = None
-    if conflicts:
-        backup = checked_child(root, "runtime/backups/" + run_identifier())
-        for relative in conflicts:
-            target = checked_child(backup, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(checked_child(directory, relative)), str(target))
-    for relative in changes:
-        target = checked_child(directory, relative)
-        temporary = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
-        try:
-            with temporary.open("xb") as destination:
-                destination.write(payloads[relative])
-            os.replace(str(temporary), str(target))
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-    state = {
-        "schema": 1, "version": lock["version"], "distribution": lock["distribution"],
-        "deployed_at": utc_now(), "managed_files": expected,
-    }
-    write_json_atomic(checked_child(root, "runtime/state.json"), state)
-    return {"changed": changes, "backup": str(backup) if backup else None, "managed_files": expected}
-
-
-def prepare_runtime(root=REPOSITORY_ROOT, source=None, force=False, check_only=False):
+def check_runtime(root=REPOSITORY_ROOT):
     reject_link(root)
     root = Path(root).resolve()
     lock = load_lock(root)
-    installed = False
-    if source is not None:
-        if check_only:
-            raise RuntimeSetupError("--source and --check cannot be used together")
-        installed = install_runtime(root, Path(source).expanduser().absolute(), lock)
-    elif not runtime_directory(root).exists():
-        raise RuntimeSetupError("runtime is not installed; run setup_runtime.py --source <local Noesis folder>")
     verify_runtime(root, lock)
-    if check_only:
-        deployed = {"changed": [], "backup": None, "removed_bytecode": [],
-                    "managed_files": check_deployment(root)}
-    else:
-        deployed = deploy_plugins(root, lock, force=force)
-        deployed["removed_bytecode"] = clear_managed_bytecode(root)
-        check_deployment(root)
     return {
-        "version": lock["version"], "runtime": str(runtime_directory(root)), "installed": installed,
+        "version": lock["version"], "runtime": str(runtime_directory(root)),
         "distribution": lock["distribution"], "lock": file_record(checked_child(root, "runtime.lock.json")),
-        "deployment": deployed,
+        "plugin": plugin_records(root),
     }

@@ -33,9 +33,9 @@ python -B -m unittest discover -s tests -v
 
 ## 固定宿主验证
 
-运行 `python -B tools/setup_runtime.py --check` 检查本地运行时与部署是否匹配；源码变更后用 `tools/setup_runtime.py` 部署，或由 `tools/export_animation.py` 在导出前自动部署。
+插件源码在 `runtime/noesis/plugins/python/`，与 Noesis 自带脚本同目录，修改后重启 Noesis 即可生效。新增模块时同步 `tools/noesis_runtime.py` 的 `PLUGIN_FILES`。
 
-只在明确需要保留并覆盖运行时中的手工修改时使用 `--force`，备份留在忽略目录。不要绕过发行指纹、改动随仓库保存的 Noesis 文件，或把旧输出覆盖成“新结果”。
+不要改动随仓库保存的 Noesis 文件，或把旧输出覆盖成“新结果”。`python -B tools/check_runtime.py` 核对 Noesis 文件与锁文件一致，真实导出前也会自动核对。
 
 真实宿主记录见 [运行时说明](docs/runtime.md)。结构通过后，仍要独立核对源采样、take 范围和姿态。
 
@@ -54,7 +54,7 @@ python -B -m unittest discover -s tests -v
 ## 发布前
 
 - 核对 `git status --short`，确认没有样本、FBX、贴图、日志、转储、缓存、个人配置或临时脚本。
-- 确认 `artifacts/`、`NDConfig.json`、`*.noesis-run.json` 以及运行时里的插件副本和贴图索引均未被强制加入；不要直接压缩整个工作目录发布。
+- 确认 `artifacts/`、`NDConfig.json`、`*.noesis-run.json` 以及插件目录里的贴图索引均未被强制加入；不要直接压缩整个工作目录发布。
 - 检查 Markdown 本地链接；不链接到未随仓库发布的旧研究目录或私有素材。
 - 同步 `docs/status.md`、`docs/validation.md` 和 `docs/evidence.md`。
 - 核对 [NOTICE](NOTICE.md) 中的来源及许可边界。

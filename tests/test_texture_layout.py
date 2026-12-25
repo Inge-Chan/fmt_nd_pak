@@ -6,11 +6,11 @@ import struct
 import types
 import unittest
 
-from support import ROOT
+from support import PLUGIN
 
 
 def load_layout_functions():
-    source = ROOT / "fmt_nd_pak.py"
+    source = PLUGIN / "fmt_nd_pak.py"
     names = ("alignUp", "textureBlockLayout", "textureLevels", "linearTextureSize", "linearLayoutEvidence", "packTextureRows",
              "TextureRowAlignment", "TextureLevelAlignment", "dxFormat", "hasTiledTextures", "loadVRAM")
     tree = ast.parse(source.read_text(encoding="utf-8"))

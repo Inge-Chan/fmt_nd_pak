@@ -21,8 +21,7 @@ class ExportTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.project, self.source = make_runtime_fixture(self.temporary.name)
-        runtime.prepare_runtime(self.project, source=self.source)
+        self.project = make_runtime_fixture(self.temporary.name)
         self.input = self.project / "model with spaces.pak"
         self.input.write_bytes(b"synthetic model")
         self.arguments = types.SimpleNamespace(
@@ -184,7 +183,7 @@ class ExportTests(unittest.TestCase):
     def test_stale_runtime_is_rejected_before_launch(self):
         (runtime.runtime_directory(self.project) / "Noesis64.exe").write_bytes(b"changed")
         with mock.patch.object(exporter, "run_noesis") as launch:
-            with self.assertRaises(runtime.RuntimeSetupError):
+            with self.assertRaises(runtime.RuntimeCheckError):
                 exporter.export_animation(self.arguments, self.project)
         launch.assert_not_called()
         self.assertFalse((self.project / "artifacts").exists())

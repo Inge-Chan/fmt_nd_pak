@@ -6,17 +6,17 @@ import struct
 import unittest
 from pathlib import Path
 
+from support import PLUGIN, ROOT
 from support.pak_reader import Pak
 from support.skeleton_reader import read_skel_names, read_skel_bonemap
 
 
-WORKSPACE = Path(__file__).resolve().parents[1]
-PLUGIN = WORKSPACE / 'fmt_nd_pak.py'
-TREE = ast.parse(PLUGIN.read_text(encoding='utf-8'))
+SOURCE = PLUGIN / 'fmt_nd_pak.py'
+TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 FUNCTION = next(node for node in TREE.body
                 if isinstance(node, ast.FunctionDef) and node.name == 'geometrySubmeshLayout')
 NAMESPACE = {}
-exec(compile(ast.Module(body=[FUNCTION], type_ignores=[]), str(PLUGIN), 'exec'), NAMESPACE)
+exec(compile(ast.Module(body=[FUNCTION], type_ignores=[]), str(SOURCE), 'exec'), NAMESPACE)
 layout = NAMESPACE['geometrySubmeshLayout']
 
 
@@ -75,7 +75,7 @@ class NativeSampleTests(unittest.TestCase):
         cls.skeleton_ids = {skeleton_package.u32(start + offset + 0x34)
                             for start, offset, identifier, unused in skeleton_package.items()
                             if identifier == 0x50CAF5257D6A140B}
-        manifest = json.loads((WORKSPACE / 'examples/ellie_lose_balance_parts.json').read_text(encoding='utf-8'))
+        manifest = json.loads((ROOT / 'examples/ellie_lose_balance_parts.json').read_text(encoding='utf-8'))
         cls.models = []
         for entry in manifest['parts']:
             spec = {'file': entry} if isinstance(entry, str) else entry

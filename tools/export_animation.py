@@ -11,13 +11,13 @@ import sys
 import time
 
 from noesis_runtime import (
-    REPOSITORY_ROOT, RuntimeSetupError, file_record, prepare_runtime,
+    REPOSITORY_ROOT, check_runtime, clear_plugin_bytecode, file_record, plugin_directory,
     reject_link, run_identifier, runtime_directory, utc_now, write_json_atomic,
 )
 from check_fbx_animation import inspect_fbx
 
-if str(REPOSITORY_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPOSITORY_ROOT))
+if str(plugin_directory(REPOSITORY_ROOT)) not in sys.path:
+    sys.path.insert(0, str(plugin_directory(REPOSITORY_ROOT)))
 import inc_nd_config
 
 
@@ -178,9 +178,10 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
     animation_path = existing_file(arguments.animation_pak, ".pak") if arguments.animation_pak else None
     parts_path = existing_file(arguments.parts, ".json") if arguments.parts else None
     paths = output_paths(root, arguments.output)
-    runtime = prepare_runtime(root)
+    runtime = check_runtime(root)
+    clear_plugin_bytecode(root)
     directory = runtime_directory(root)
-    config = inc_nd_config.load_config(str(directory / "plugins/python"))
+    config = inc_nd_config.load_config(str(plugin_directory(root)))
     inputs = declared_inputs(input_path, animation_path, parts_path, config)
     command = build_command(directory, input_path, paths, animation_path, parts_path, arguments.clip,
                             arguments.game, arguments.additive, arguments.legacy_helpers,
@@ -193,7 +194,7 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
     environment_names = ("ND_DEFAULT_GAME", "ND_U4_ROOT", "ND_TLL_ROOT", "ND_TLOUP1_ROOT", "ND_TLOU2_ROOT",
                          "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE")
     record = {
-        "schema": 1, "started_at": utc_now(), "status": "running",
+        "schema": 2, "started_at": utc_now(), "status": "running",
         "runtime": runtime, "command": command, "working_directory": str(directory),
         "driver": {
             "python": sys.version.split()[0], "platform": sys.platform,
@@ -205,7 +206,7 @@ def export_animation(arguments, root=REPOSITORY_ROOT):
         "expected_animations": arguments.expected_animations, "clip": arguments.clip,
         "timing_validation": "not_checked", "pose_validation": "not_checked",
     }
-    configuration = directory / "plugins/python/NDConfig.json"
+    configuration = plugin_directory(root) / "NDConfig.json"
     if configuration.is_file():
         record["configuration"] = file_record(configuration)
     paths["record"].parent.mkdir(parents=True, exist_ok=True)

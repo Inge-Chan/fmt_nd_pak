@@ -8,7 +8,7 @@ import types
 import unittest
 from pathlib import Path
 
-from support import ROOT
+from support import PLUGIN, ROOT
 from support import noesis_stub
 import inc_nd_config
 import inc_nd_modelparts
@@ -22,8 +22,8 @@ class PartPresetTests(unittest.TestCase):
         plugin_directory = self.directory / "python"
         plugin_directory.mkdir()
         (plugin_directory / "NDPartPresets.json").write_text(
-            (ROOT / "NDPartPresets.json").read_text(encoding="utf-8"), encoding="utf-8")
-        source_path = ROOT / "fmt_nd_pak.py"
+            (PLUGIN / "NDPartPresets.json").read_text(encoding="utf-8"), encoding="utf-8")
+        source_path = PLUGIN / "fmt_nd_pak.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         function = next(node for node in tree.body
                         if isinstance(node, ast.FunctionDef) and node.name == "_presetModelPartSpecs")

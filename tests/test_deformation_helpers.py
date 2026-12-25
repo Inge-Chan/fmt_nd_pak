@@ -5,7 +5,7 @@ import os
 import struct
 import unittest
 
-from support import ROOT
+import support    # makes the plugin importable
 import inc_nd_skeleton as skeleton
 
 
