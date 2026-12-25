@@ -1,6 +1,6 @@
 # 本地 Noesis 运行时与固定环境导出
 
-这层工具让仓库内的源码可以直接部署、执行和留下验收记录，但不把 Noesis 二进制加入公开 Git。
+仓库自带锁定的 Noesis 4.474，这层工具把仓库内的插件源码部署进去，执行导出并留下验收记录。
 
 ## 目录与发布边界
 
@@ -11,28 +11,37 @@ tools/setup_runtime.py                    Git：安装/校验入口
 tools/export_animation.py                 Git：固定宿主导出入口
 NDConfig.example.json                    Git：空路径配置模板
 NDConfig.json                            本地忽略：本机资源目录
-runtime/noesis/                           本地忽略：完整运行时与部署后的插件
+runtime/noesis/                           Git：锁定的 255 个 Noesis 发行文件
+runtime/noesis/plugins/python/            本地忽略：部署的插件副本、NDConfig.json、贴图索引、字节码
 runtime/state.json                       本地忽略：插件部署哈希记录
 runtime/backups/                         本地忽略：显式覆盖前的插件备份
 artifacts/noesis/<运行编号>/              本地忽略：FBX、日志和运行记录
 ```
 
-当前锁定的是本项目已有的 Noesis 4.474 本地发行基线，不是“自动采用官网最新版本”。安装过程不下载软件、不改系统环境变量、不覆盖旧工作区，也不修改原始游戏资源。
+当前锁定的是本项目已有的 Noesis 4.474 本地发行基线，不是“自动采用官网最新版本”。部署过程不下载软件、不改系统环境变量、不覆盖旧工作区，也不修改原始游戏资源。
 
-## 首次安装
+## 首次使用
 
-在仓库根运行，`--source` 指向已存在的完整 Noesis 文件夹：
+克隆仓库后在仓库根运行：
 
 ```powershell
-python -B tools/setup_runtime.py --source 'C:\Tools\Noesis'
+python -B tools/setup_runtime.py
 python -B tools/setup_runtime.py --check
 ```
 
-请把示例路径换成你自己的源目录。源目录中的 Noesis、DLL、Python 库和附带目录必须与锁文件匹配；只复制一个 EXE 不够。
+Noesis 的文件已在 `runtime/noesis/` 中，2026-12-25 起随仓库保存。`.gitattributes` 对它们关闭了换行符转换，否则作者的 `ReadMe.txt` 会被改动，指纹也对不上。这些文件只能整体换成另一个锁定版本，不能单独修改。
+
+如果目录缺失，也可以用 `--source` 从已有的完整 Noesis 文件夹安装：
+
+```powershell
+python -B tools/setup_runtime.py --source 'C:\Tools\Noesis'
+```
+
+源目录中的 Noesis、DLL、Python 库和附带目录必须与锁文件匹配；只复制一个 EXE 不够。
 
 工具只复制选定的发行根文件及 `noex64`、`plugins`、`optionalplugins`、`scenes`，不会把旧目录的研究文件、游戏资源、旧 ND 插件或生成缓存一起搬入。
 
-首次复制在 `runtime/` 下的独立暂存目录进行，校验完成后才移动为 `runtime/noesis/`。已有运行时不会被静默替换；版本或文件不匹配会停止。
+从源目录复制时，先在 `runtime/` 下的独立暂存目录进行，校验完成后才移动为 `runtime/noesis/`。已有运行时不会被静默替换；版本或文件不匹配会停止。
 
 ## 锁定的具体范围
 
@@ -169,9 +178,9 @@ python -B tools/export_animation.py `
 
 ```powershell
 git status --short
-git check-ignore -- runtime/noesis/Noesis64.exe NDConfig.json artifacts/noesis/example/export.fbx
+git check-ignore -- runtime/noesis/plugins/python/NDConfig.json NDConfig.json artifacts/noesis/example/export.fbx
 ```
 
-不要直接压缩整个本地工作目录：它现在确实包含被 Git 忽略的运行时和游戏导出产物。审核并提交工程文件后，发布应基于选定的 Git 跟踪文件；不要用强制添加绕过忽略规则。
+不要直接压缩整个本地工作目录：它包含被 Git 忽略的本机配置和游戏导出产物。审核并提交工程文件后，发布应基于选定的 Git 跟踪文件；不要用强制添加绕过忽略规则。
 
 随包 `ReadMe.txt` 保持原样并受哈希校验。Noesis 的使用和再分发条件仍需单独确认，详见 [NOTICE](../NOTICE.md)。

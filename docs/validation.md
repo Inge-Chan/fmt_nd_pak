@@ -85,10 +85,10 @@ python -B -m unittest discover -s tests -v
 | `test_fbx_timing.py` | 6 | 合成 FBX 的逐 take 时间读取与源时序核对 |
 | `test_texture_index.py` | 17 | 不依赖宿主的合成字典索引接线检查 |
 | `test_texture_layout.py` | 10 | 按格式合成的贴图：字节数、去补齐、平台判断与加载时的取舍 |
-| `test_noesis_runtime.py` | 16 | 合成发行文件、指纹、部署、备份、路径边界和受管字节码清理 |
+| `test_noesis_runtime.py` | 18 | 合成发行文件、指纹、部署、备份、路径边界和受管字节码清理；随仓库保存的 Noesis 与锁文件一致 |
 | `test_noesis_export.py` | 14 | 输出保护、日志/数量/时序检查、失败记录、进程超时和导出驱动接线 |
 
-当前共 200 项，其中 25 项需要本地真实资源。早期 74、102、115、156、180 项的记录保留为历史批次；最近一次运行见 [证据 E18](evidence.md)。
+当前共 202 项，其中 25 项需要本地真实资源。早期 74、102、115、156、180、200 项的记录保留为历史批次；最近一次运行见 [证据 E19](evidence.md)。
 
 `test_joint_program.py` 的程序由 `tests/support/rig_fixture.py` 按格式现场生成，不含游戏数据。
 
@@ -96,7 +96,7 @@ python -B -m unittest discover -s tests -v
 
 `test_texture_index.py` 使用临时合成字典替身，证明缓存组织和错误处理；`test_texture_layout.py` 的合成贴图与游戏记录的字节数一致，但像素解码由宿主完成。两者都不证明真实纹理已正确解码，真实对照见 E18。
 
-两组 `test_noesis_*` 也使用合成运行时和受控进程替身，不执行假冒的 Noesis 二进制，不需要下载宿主。真实 Noesis 验证必须单独运行下述工具。
+两组 `test_noesis_*` 也使用合成运行时和受控进程替身，不执行假冒的 Noesis 二进制；只有一项核对仓库自带的 Noesis 文件，也不运行它。真实 Noesis 验证必须单独运行下述工具。
 
 ## 固定宿主的真实验证
 

@@ -1,11 +1,38 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import types
 import unittest
 from unittest import mock
 
+from support import ROOT
 from support.runtime_fixture import make_runtime_fixture, runtime
+
+
+class RepositoryTests(unittest.TestCase):
+    """The Noesis files that come with the repository."""
+
+    def test_noesis_is_checked_out_as_released(self):
+        # Converted line endings would already change the fingerprint.
+        lock = runtime.load_lock(ROOT)
+        self.assertEqual(len(runtime.verify_distribution(ROOT / "runtime/noesis", lock)), 255)
+
+    def test_only_released_files_can_be_added(self):
+        def ignored(paths):
+            result = subprocess.run(["git", "check-ignore", "--no-index", "-z", "--stdin"], cwd=str(ROOT),
+                                    input="\0".join(paths).encode("utf-8"), stdout=subprocess.PIPE)
+            return set(result.stdout.decode("utf-8").split("\0")) - {""}
+        if not shutil.which("git") or not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
+        python = "runtime/noesis/plugins/python/"
+        local = {python + name for name in runtime.MANAGED_FILES + runtime.LOCAL_PLUGIN_FILES}
+        local |= {python + "__pycache__/noewin.cpython-32.pyc", "runtime/state.json",
+                  "runtime/backups/example/plugins/python/fmt_nd_pak.py"}
+        self.assertEqual(ignored(sorted(local)), local)
+        released = runtime.verify_distribution(ROOT / "runtime/noesis", runtime.load_lock(ROOT))
+        self.assertEqual(ignored(["runtime/noesis/" + name for name in sorted(released)]), set())
 
 
 class RuntimeTests(unittest.TestCase):

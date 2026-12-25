@@ -2,3 +2,5 @@
 *.py text eol=lf
 *.json text eol=lf
 *.md text eol=lf
+# Noesis has to stay as its author released it, line endings included.
+runtime/noesis/** binary

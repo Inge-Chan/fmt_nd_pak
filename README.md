@@ -20,11 +20,11 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 | `examples/` | 命令行部件清单，不含模型数据 |
 | `tests/` | 合成测试及可选的本地真实样本回归 |
 | `tools/` | 通用 FBX 结构与蒙皮检查工具 |
-| `runtime.lock.json` | 固定 Noesis 环境的版本和文件指纹，不含二进制 |
-| `runtime/` | 本机可安装的运行时，整个目录不入 Git |
+| `runtime/noesis/` | 锁定的 Noesis 4.474 原始文件；部署进去的插件、本机配置和缓存不入 Git |
+| `runtime.lock.json` | 上述文件的版本和指纹 |
 | `docs/` | 使用、格式、证据、开发状态与 AI 辅助逆向案例 |
 
-**Git 发布内容不包含** Noesis 本体、`inc_noesis.py`、`noewin.py`、游戏 PAK/PSARC、FBX、贴图、内存转储、临时实验脚本或个人配置。真实样本由使用者在仓库外自行准备；运行时和产物可以放在工程内的忽略目录。
+**Git 发布内容不包含** 游戏 PAK/PSARC、导出的 FBX 与贴图、内存转储、临时实验脚本或个人配置。真实样本由使用者在仓库外自行准备，产物放在工程内的忽略目录。Noesis 是 Rich Whitehouse 的免费非商业软件，按原样附带，条款见其 `ReadMe.txt` 和 [NOTICE](NOTICE.md)。
 
 ## 支持范围
 
@@ -38,14 +38,14 @@ Naughty Dog `.pak` model and animation plugin for Rich Whitehouse's Noesis.
 
 ## 本地运行时
 
-开发时建议使用仓库内的固定环境，不把宿主二进制提交到 Git：
+仓库自带锁定的 Noesis 4.474。克隆后部署一次插件就能使用 `runtime/noesis/Noesis64.exe`：
 
 ```powershell
-python -B tools/setup_runtime.py --source 'C:\Tools\Noesis'
+python -B tools/setup_runtime.py
 python -B tools/setup_runtime.py --check
 ```
 
-把示例路径换成已有的完整 Noesis 4.474 目录，文件指纹必须匹配。工具会安装到 `runtime/noesis/`，部署当前插件，并保护已有本地修改。它不会下载或自动接受其他版本。
+工具先核对 Noesis 的文件指纹，再把当前插件复制进去，并保护已有本地修改。它不会下载或自动接受其他版本。修改插件源码后重新运行第一条。
 
 本机资源路径可放在根目录的 `NDConfig.json`，该文件由 Git 忽略并随插件部署；首次从模板创建，已有配置不要覆盖。以后用 `tools/export_animation.py` 启动新宿主导出、保存日志与结构检查结果。
 

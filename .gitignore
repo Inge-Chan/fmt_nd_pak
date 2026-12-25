@@ -15,7 +15,6 @@ NDConfig.json
 NDTextureHashes.json
 NDRawDataStarts.json
 artifacts/
-runtime/
 *.noesis-run.json
 *.noesis-run.json.*.tmp
 samples/
@@ -36,3 +35,15 @@ research/
 *.exe
 *.dll
 *.zip
+
+# The pinned Noesis files are part of the repository. Deployed copies of the
+# plugin, local settings and caches are not. Keep these rules last: they
+# bring back binaries that the rules above leave out.
+runtime/*
+!runtime/noesis/
+!runtime/noesis/**
+runtime/noesis/**/__pycache__/
+runtime/noesis/**/*.py[cod]
+runtime/noesis/plugins/python/fmt_nd_pak.py
+runtime/noesis/plugins/python/inc_nd_*.py
+runtime/noesis/plugins/python/ND*.json
